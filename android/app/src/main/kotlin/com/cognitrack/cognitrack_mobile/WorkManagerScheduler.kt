@@ -1,10 +1,7 @@
 package com.cognitrack.cognitrack_mobile
 
-import android.app.Application
 import android.content.Context
-import androidx.work.Configuration
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequest.Builder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -17,12 +14,10 @@ object WorkManagerScheduler {
     private const val PERIODIC_INTERVAL_MINUTES = 15
     private const val HOURLY_INTERVAL_HOURS = 1
 
-    fun initialize(app: Application) {
-        val config = Configuration.Builder()
-            .setMinimumLoggingLevel(android.util.Log.DEBUG)
-            .build()
-        WorkManager.initialize(app, config)
-
+    fun schedule(app: Context) {
+        if (BuildConfig.IS_DEMO) return
+        // WorkManager's AndroidX initializer owns process initialization.
+        // KEEP avoids resetting the schedule on Activity recreation.
         // Periodic sync every 15 minutes
         val syncRequest = Builder(
             SyncWorker::class.java,
@@ -35,7 +30,7 @@ object WorkManagerScheduler {
         WorkManager.getInstance(app)
             .enqueueUniquePeriodicWork(
                 PERIODIC_SYNC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.REPLACE,
+                ExistingPeriodicWorkPolicy.KEEP,
                 syncRequest
             )
 
@@ -51,7 +46,7 @@ object WorkManagerScheduler {
         WorkManager.getInstance(app)
             .enqueueUniquePeriodicWork(
                 HOURLY_SYNC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.REPLACE,
+                ExistingPeriodicWorkPolicy.KEEP,
                 hourlyRequest
             )
     }
@@ -66,6 +61,7 @@ class SyncWorker(appContext: Context, workerParams: WorkerParameters)
     : Worker(appContext, workerParams) {
 
     override fun doWork(): Result {
+        if (BuildConfig.IS_DEMO) return Result.success()
         try {
             // Buffer a sync trigger event via UsageEventBuffer so the Dart
             // side drains it on next app resume or event insert.
@@ -84,6 +80,7 @@ class HourlySyncWorker(appContext: Context, workerParams: WorkerParameters)
     : Worker(appContext, workerParams) {
 
     override fun doWork(): Result {
+        if (BuildConfig.IS_DEMO) return Result.success()
         try {
             UsageEventBuffer.appendSyncTrigger(applicationContext)
             return Result.success()

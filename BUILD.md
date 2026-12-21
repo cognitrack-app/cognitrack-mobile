@@ -20,6 +20,19 @@ because they have different package IDs.
 
 ---
 
+## Foundation build prerequisites
+
+- Flutter 3.41.7 / Dart 3.11.5 is the verified dependency toolchain. The
+  manifest requires Dart >=3.11.0 and Flutter >=3.38.4; keep the lockfile.
+- Use a Gradle-compatible JDK (JDK 21 was used for the build attempts). JDK 25
+  failed with Gradle 8.14 in local verification.
+- Configure Android SDK/NDK and Firebase files locally. The Google Services
+  Gradle plugin is applied to both Android variants; each variant needs a
+  matching client application ID in its Firebase JSON unless the build is
+  reconfigured. Never commit those files.
+- iOS native builds require Xcode, CocoaPods and the appropriate Firebase and
+  signing configuration. A separate native iOS demo scheme is not configured.
+
 ## Demo Build (for presentations)
 
 No keystore or env vars needed. Just run:
@@ -29,7 +42,7 @@ No keystore or env vars needed. Just run:
 flutter run --flavor demo -t lib/main_demo.dart
 
 # Build installable APK
-flutter build apk --flavor demo -t lib/main_demo.dart
+flutter build apk --debug --flavor demo -t lib/main_demo.dart
 # Output: build/app/outputs/flutter-apk/app-demo-debug.apk
 
 # Install via ADB
@@ -39,7 +52,7 @@ adb install build/app/outputs/flutter-apk/app-demo-debug.apk
 **What you get:**
 - 14 days of pre-seeded mock data (Week 1: Apr 22–28, Week 2: Apr 29–May 5)
 - All UI metrics fire with meaningful values (74% load today, peak at 3 PM, red badge)
-- Live device activity still layers on top of mock history — realistic feel
+- Mock history uses `cognitrack_demo.db`; device usage collection, pickups and cloud synchronization are disabled in demo mode.
 - No data written to Firestore — demo runs are clean
 
 ---
@@ -129,7 +142,7 @@ on devices that already have it installed.
 ```
 # ── Demo ──────────────────────────────────────────────────────────────────────
 flutter run   --flavor demo -t lib/main_demo.dart
-flutter build apk --flavor demo -t lib/main_demo.dart
+flutter build apk --debug --flavor demo -t lib/main_demo.dart
 
 # ── Live (dev) ────────────────────────────────────────────────────────────────
 flutter run   --flavor live -t lib/main_live.dart
@@ -150,7 +163,7 @@ flutter build appbundle --flavor live -t lib/main_live.dart --release \
 
 | Layer | What was done | Expected gain |
 |---|---|---|
-| `gradle.properties` | `org.gradle.parallel=true`, daemon, caching, config-cache | ~30–50 % faster incremental builds |
+| `gradle.properties` | `org.gradle.parallel=true`, daemon, caching (`configuration-cache=false`) | ~30–50 % faster incremental builds |
 | `gradle.properties` | `android.enableR8.fullMode=true` | Deeper code shrinking (class merging, enum unboxing) |
 | `gradle.properties` | `kotlin.incremental=true` | Avoids full Kotlin recompilation on small changes |
 | `app/build.gradle.kts` | ABI filters: `armeabi-v7a` + `arm64-v8a` only | ~5–8 MB off universal APK |
@@ -176,4 +189,4 @@ flutter build appbundle --flavor live -t lib/main_live.dart --release \
 | Mock seeder in `main.dart` `kDebugMode` block | `main_demo.dart` calls `seedAlways()`, `main_live.dart` never imports seeder |
 | One app label "CogniTrack" | "CogniTrack Demo" vs "CogniTrack" |
 | Basic R8 — no full-mode, no plugin keep rules | R8 full-mode + comprehensive proguard-rules.pro |
-| No Gradle parallelism / caching | Parallel + daemon + config-cache enabled |
+| No Gradle parallelism / caching | Parallel + daemon + build cache enabled |

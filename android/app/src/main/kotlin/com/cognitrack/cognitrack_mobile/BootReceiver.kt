@@ -8,6 +8,7 @@ import android.os.Process
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (BuildConfig.IS_DEMO) return
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
             val mode = appOps.checkOpNoThrow(

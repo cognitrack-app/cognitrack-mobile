@@ -17,6 +17,7 @@ cognitrack_mobile.iml
 
 # 🔒 Firebase sensitive — NEVER commit these
 android/app/google-services.json
+android/app/src/**/google-services.json
 ios/Runner/GoogleService-Info.plist
 
 # iOS native
