@@ -7,6 +7,9 @@ import 'package:flutter/widgets.dart';
 import '../../platform/android/usage_stats_collector.dart';
 
 class PermissionsProvider extends ChangeNotifier with WidgetsBindingObserver {
+  final bool isDemo;
+  PermissionsProvider({this.isDemo = false});
+
   bool _hasPermission = false;
   bool _isChecked = false;
   bool _isListening = false;
@@ -40,8 +43,13 @@ class PermissionsProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> check({bool skipServiceStart = false}) async {
-    if (io.Platform.isIOS) {
+    if (isDemo || io.Platform.isIOS) {
       _hasPermission = true;
+      _isChecked = true;
+      notifyListeners();
+      return;
+    }
+    if (!io.Platform.isAndroid) {
       _isChecked = true;
       notifyListeners();
       return;
@@ -63,7 +71,7 @@ class PermissionsProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> requestPermission() async {
-    if (io.Platform.isIOS) return;
+    if (isDemo || !io.Platform.isAndroid) return;
     final collector = UsageStatsCollector();
     // Opens Android Settings — user may take 5-30s to find and toggle the
     // permission. Re-check is handled by didChangeAppLifecycleState.resumed

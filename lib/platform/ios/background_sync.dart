@@ -15,13 +15,20 @@ class IOSBackgroundSync {
     _channel.setMethodCallHandler(_handleMethodCall);
   }
 
+  static void dispose() {
+    _syncEngine = null;
+    _channel.setMethodCallHandler(null);
+  }
+
   static Future<void> _handleMethodCall(MethodCall call) async {
     if (call.method == 'triggerBackgroundSync') {
       if (_syncEngine != null) {
         try {
           await _syncEngine!.syncNow();
           if (kDebugMode) {
-            debugPrint('[IOSBackgroundSync] Background sync completed successfully');
+            debugPrint(
+              '[IOSBackgroundSync] Background sync completed successfully',
+            );
           }
         } catch (e, st) {
           debugPrint('[IOSBackgroundSync] Background sync failed: $e\n$st');

@@ -23,7 +23,7 @@ import '../../../core/providers/recovery_provider.dart';
 import '../../../core/database/sqlite_store.dart';
 import '../../../platform/ios/manual_session_logger.dart';
 import '../../../core/mock/mock_data_seeder.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import '../../../core/providers/auth_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:io' as io;
 
@@ -273,7 +273,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                   IconButton(
                     icon: const Icon(Icons.person_outline,
                         color: AppColors.textSecondary),
-                    onPressed: () => FirebaseAuth.instance.signOut(),
+                    onPressed: () => context.read<AuthProvider>().signOut(),
                   ),
                 ],
               ),
@@ -281,9 +281,9 @@ class _DashboardScreenState extends State<DashboardScreen>
               // Plain text title — ShaderMask forces a saveLayer on Android
               // which renders a visible white/grey rectangle artifact behind
               // the text on every build. Use a solid color instead.
-              // DEBUG ONLY: long-press title to seed 14-day mock data
+              // Demo debug only: reseed the isolated sample database.
               GestureDetector(
-                onLongPress: kDebugMode
+                onLongPress: kDebugMode && context.read<AuthProvider>().isDemo
                     ? () async {
                         // Capture providers before any await — fixes
                         // use_build_context_synchronously analyzer warning.

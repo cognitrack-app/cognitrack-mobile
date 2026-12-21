@@ -21,12 +21,14 @@ class CogniTrackApp extends StatefulWidget {
   // true  → demo flavor: Google Sign-In bypassed, no Firestore writes.
   // false → live flavor: real Google Sign-In, full Firestore sync.
   final bool isDemo;
+  final VoidCallback? onShutdown;
 
   const CogniTrackApp({
     super.key,
     required this.sqliteStore,
     required this.syncEngine,
     required this.hasSeenOnboarding,
+    this.onShutdown,
     this.isDemo = false, // safe default — legacy main.dart passes nothing
   });
 
@@ -55,7 +57,8 @@ class _CogniTrackAppState extends State<CogniTrackApp> {
     // MISS-02 FIX: main.dart calls startForegroundService() before runApp().
     // Pass skipServiceStart: true so check() does not start the service again
     // and cause duplicate event batches in the first polling cycle.
-    _permissionsProvider = PermissionsProvider()..check(skipServiceStart: true);
+    _permissionsProvider = PermissionsProvider(isDemo: widget.isDemo)
+      ..check(skipServiceStart: true);
     _dashboardProvider = DashboardProvider(
       store: widget.sqliteStore,
       sync: widget.syncEngine,
@@ -69,6 +72,8 @@ class _CogniTrackAppState extends State<CogniTrackApp> {
     // BUG-02: stop() cancels the 15-min timer, connectivity subscription,
     // and removes the WidgetsBindingObserver — prevents timer/observer leak.
     widget.syncEngine.stop();
+    widget.onShutdown?.call();
+    router.dispose();
     _authProvider.dispose();
     _permissionsProvider.dispose();
     _dashboardProvider.dispose();
