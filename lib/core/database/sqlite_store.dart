@@ -3,7 +3,8 @@
 library;
 
 import 'dart:convert';
-import 'dart:math';
+import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show VoidCallback;
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../cognitive_engine/models.dart';
@@ -29,13 +30,13 @@ class RawEventInsert {
   });
 
   Map<String, dynamic> toMap() => {
-        'timestamp': timestamp,
-        'appId': appId,
-        'category': category,
-        'eventType': eventType,
-        'durationMs': durationMs,
-        'deviceType': deviceType,
-      };
+    'timestamp': timestamp,
+    'appId': appId,
+    'category': category,
+    'eventType': eventType,
+    'durationMs': durationMs,
+    'deviceType': deviceType,
+  };
 }
 
 class DailyMetricsRow {
@@ -73,52 +74,54 @@ class DailyMetricsRow {
   });
 
   factory DailyMetricsRow.fromMap(Map<String, dynamic> m) => DailyMetricsRow(
-        date: m['date'] as String,
-        cognitiveDebt: (m['cognitiveDebt'] as num).toDouble(),
-        cognitiveLoadPct: (m['cognitiveLoadPct'] as num).toDouble(),
-        wmCapacityRemaining: (m['wmCapacityRemaining'] as num).toDouble(),
-        residueAtEOD: (m['residueAtEOD'] as num).toDouble(),
-        totalSwitches: m['totalSwitches'] as int,
-        totalPickups: m['totalPickups'] as int? ?? 0,
-        totalScreenTime: (m['totalScreenTime'] as num?)?.toDouble() ?? 0,
-        switchVelocityPeak: (m['switchVelocityPeak'] as num).toDouble(),
-        peakLoadHour: m['peakLoadHour'] as int,
-        hourlyLoad: m['hourlyLoad'] as String,
-        categoryBreakdown: m['categoryBreakdown'] as String,
-        synced: m['synced'] as int,
-        updatedAt: m['updatedAt'] as int,
-      );
+    date: m['date'] as String,
+    cognitiveDebt: (m['cognitiveDebt'] as num).toDouble(),
+    cognitiveLoadPct: (m['cognitiveLoadPct'] as num).toDouble(),
+    wmCapacityRemaining: (m['wmCapacityRemaining'] as num).toDouble(),
+    residueAtEOD: (m['residueAtEOD'] as num).toDouble(),
+    totalSwitches: m['totalSwitches'] as int,
+    totalPickups: m['totalPickups'] as int? ?? 0,
+    totalScreenTime: (m['totalScreenTime'] as num?)?.toDouble() ?? 0,
+    switchVelocityPeak: (m['switchVelocityPeak'] as num).toDouble(),
+    peakLoadHour: m['peakLoadHour'] as int,
+    hourlyLoad: m['hourlyLoad'] as String,
+    categoryBreakdown: m['categoryBreakdown'] as String,
+    synced: m['synced'] as int,
+    updatedAt: m['updatedAt'] as int,
+  );
 
   Map<String, dynamic> toMap() => {
-        'date': date,
-        'cognitiveDebt': cognitiveDebt,
-        'cognitiveLoadPct': cognitiveLoadPct,
-        'wmCapacityRemaining': wmCapacityRemaining,
-        'residueAtEOD': residueAtEOD,
-        'totalSwitches': totalSwitches,
-        'totalPickups': totalPickups,
-        'totalScreenTime': totalScreenTime,
-        'switchVelocityPeak': switchVelocityPeak,
-        'peakLoadHour': peakLoadHour,
-        'hourlyLoad': hourlyLoad,
-        'categoryBreakdown': categoryBreakdown,
-        'synced': synced,
-        'updatedAt': updatedAt,
-      };
+    'date': date,
+    'cognitiveDebt': cognitiveDebt,
+    'cognitiveLoadPct': cognitiveLoadPct,
+    'wmCapacityRemaining': wmCapacityRemaining,
+    'residueAtEOD': residueAtEOD,
+    'totalSwitches': totalSwitches,
+    'totalPickups': totalPickups,
+    'totalScreenTime': totalScreenTime,
+    'switchVelocityPeak': switchVelocityPeak,
+    'peakLoadHour': peakLoadHour,
+    'hourlyLoad': hourlyLoad,
+    'categoryBreakdown': categoryBreakdown,
+    'synced': synced,
+    'updatedAt': updatedAt,
+  };
 
   List<double> get hourlyLoadList => (jsonDecode(hourlyLoad) as List)
       .map((e) => (e as num).toDouble())
       .toList();
 
   CategoryBreakdown get categoryBreakdownObj => CategoryBreakdown.fromMap(
-      jsonDecode(categoryBreakdown) as Map<String, dynamic>);
+    jsonDecode(categoryBreakdown) as Map<String, dynamic>,
+  );
 }
 
 class PendingSyncRow {
-  final String date; // Composite primary key - one row per user per day
+  final String date; // Primary key - one row per day (not account-scoped)
   final String payload; // JSON PhoneSyncPayload
   final int retryCount;
-  final int nextRetryAt; // Unix ms, exponential backoff cap at 1hr, max 20 retries
+  final int
+  nextRetryAt; // Unix ms, exponential backoff cap at 1hr, max 20 retries
   final String status; // pending/synced/failed
 
   const PendingSyncRow({
@@ -130,20 +133,20 @@ class PendingSyncRow {
   });
 
   factory PendingSyncRow.fromMap(Map<String, dynamic> m) => PendingSyncRow(
-        date: m['date'] as String,
-        payload: m['payload'] as String,
-        retryCount: m['retryCount'] as int,
-        nextRetryAt: m['nextRetryAt'] as int,
-        status: m['status'] as String,
-      );
+    date: m['date'] as String,
+    payload: m['payload'] as String,
+    retryCount: m['retryCount'] as int,
+    nextRetryAt: m['nextRetryAt'] as int,
+    status: m['status'] as String,
+  );
 
   Map<String, dynamic> toMap() => {
-        'date': date,
-        'payload': payload,
-        'retryCount': retryCount,
-        'nextRetryAt': nextRetryAt,
-        'status': status,
-      };
+    'date': date,
+    'payload': payload,
+    'retryCount': retryCount,
+    'nextRetryAt': nextRetryAt,
+    'status': status,
+  };
 }
 
 // ─── SQLiteStore ─────────────────────────────────────────────────────────────
@@ -154,7 +157,7 @@ class PendingSyncRow {
 /// Tables:
 ///   app_events       — raw tracking events; 7-day TTL
 ///   daily_metrics    — computed 11-scalar summaries ready for Firestore sync
-///   pending_sync     — offline sync queue with composite PK (date), exponential backoff, max 20 retries, no deletion on exhaustion
+///   pending_sync     — offline sync queue with date PK, exponential backoff, max 20 retries, no deletion on exhaustion
 class SQLiteStore {
   final String _dbName;
   static const _dbVersion = 1;
@@ -172,11 +175,12 @@ class SQLiteStore {
   /// "Queries can be performed using query or rawQuery methods only" crash.
   Future<Database> get _database async {
     if (_db != null) return _db!;
-    _opening ??= _open().then((db) {
-      _db = db;
-      _opening = null;
-      return db;
-    });
+    _opening ??= _open()
+        .then((db) {
+          _db = db;
+          return db;
+        })
+        .whenComplete(() => _opening = null);
     return _opening!;
   }
 
@@ -192,7 +196,7 @@ class SQLiteStore {
       // "Queries can be performed using SQLiteDatabase query or rawQuery methods only"
       // because those callbacks run inside a write transaction on newer sqflite.
       onConfigure: (db) async {
-        await db.execute('PRAGMA journal_mode=WAL');
+        await db.rawQuery('PRAGMA journal_mode=WAL');
         await db.execute('PRAGMA foreign_keys=ON');
         await db.execute('PRAGMA synchronous=NORMAL');
       },
@@ -202,9 +206,7 @@ class SQLiteStore {
         await db.delete(
           'app_events',
           where: 'timestamp < ?',
-          whereArgs: [
-            DateTime.now().millisecondsSinceEpoch - ttlSevenDaysMs,
-          ],
+          whereArgs: [DateTime.now().millisecondsSinceEpoch - ttlSevenDaysMs],
         );
       },
     );
@@ -255,13 +257,13 @@ class SQLiteStore {
     ''');
 
     // ── Offline sync queue with composite PK (date) and backoff ──────────────
-    // ENG-12: One row per user per day (upsert on composite key userId, date).
-    // No auto-increment id — uses date as composite key since mobile has single user.
+    // The existing schema uses a date-only primary key. Account isolation
+    // requires a separate migration; do not treat this as user-scoped storage.
     // Exponential backoff: base 1s, max 1hr, max 20 retries.
     // Does NOT delete on max retries exceeded — retains in 'failed' state for manual recovery.
     await db.execute('''
       CREATE TABLE IF NOT EXISTS pending_sync (
-        date          TEXT    PRIMARY KEY,          -- one row per user per date
+        date          TEXT    PRIMARY KEY,          -- one row per date
         payload       TEXT    NOT NULL,             -- JSON PhoneSyncPayload
         retryCount    INTEGER NOT NULL DEFAULT 0,   -- exponential backoff counter
         nextRetryAt   INTEGER NOT NULL,           -- Unix ms, backoff cap at 1hr
@@ -283,8 +285,9 @@ class SQLiteStore {
   /// Fetch all raw events for a given date (local midnight → next midnight).
   Future<List<AppEvent>> getEventsForDate(String date) async {
     final db = await _database;
-    final start = DateTime.parse(date)
-        .copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
+    final start = DateTime.parse(
+      date,
+    ).copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
     final end = start.add(const Duration(days: 1));
 
     final rows = await db.query(
@@ -295,26 +298,32 @@ class SQLiteStore {
     );
 
     return rows
-        .map((r) => AppEvent(
-              id: r['id'].toString(),
-              timestamp: r['timestamp'] as int,
-              appId: r['appId'] as String,
-              category: Category.fromString(r['category'] as String),
-              durationMs: r['durationMs'] as int,
-              eventType: EventTypeExt.fromString(r['eventType'] as String),
-              deviceType: DeviceType.values.firstWhere(
-                (d) => d.name == (r['deviceType'] as String),
-                orElse: () => DeviceType.phone,
-              ),
-            ))
+        .map(
+          (r) => AppEvent(
+            id: r['id'].toString(),
+            timestamp: r['timestamp'] as int,
+            appId: r['appId'] as String,
+            category: Category.fromString(r['category'] as String),
+            durationMs: r['durationMs'] as int,
+            eventType: EventTypeExt.fromString(r['eventType'] as String),
+            deviceType: DeviceType.values.firstWhere(
+              (d) => d.name == (r['deviceType'] as String),
+              orElse: () => DeviceType.phone,
+            ),
+          ),
+        )
         .toList();
   }
 
   /// Count of raw switch events today.
   Future<int> getSwitchCountToday() async {
     final db = await _database;
-    final today =
-        DateTime.now().copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
+    final today = DateTime.now().copyWith(
+      hour: 0,
+      minute: 0,
+      second: 0,
+      millisecond: 0,
+    );
     final result = await db.rawQuery(
       "SELECT COUNT(*) as count FROM app_events WHERE timestamp >= ? AND eventType = 'switch'",
       [today.millisecondsSinceEpoch],
@@ -325,8 +334,12 @@ class SQLiteStore {
   /// Count of pickup events today.
   Future<int> getPickupCountToday() async {
     final db = await _database;
-    final today =
-        DateTime.now().copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
+    final today = DateTime.now().copyWith(
+      hour: 0,
+      minute: 0,
+      second: 0,
+      millisecond: 0,
+    );
     final result = await db.rawQuery(
       "SELECT COUNT(*) as count FROM app_events WHERE timestamp >= ? AND eventType = 'pickup'",
       [today.millisecondsSinceEpoch],
@@ -337,24 +350,76 @@ class SQLiteStore {
   // ── Daily Metrics ──────────────────────────────────────────────────────────
 
   /// Upsert computed daily metrics for a given date.
-  /// Uses INSERT OR REPLACE on date (composite key) — one row per user per day.
+  /// Uses INSERT OR REPLACE on date (primary key) — one row per date.
   /// Preserves the caller-supplied [synced] value — the mock seeder sets
   /// synced=1 so the sync engine does NOT overwrite historical rows with empty
   /// recomputed values on the next tick.
   Future<void> upsertDailyMetrics(DailyMetricsRow metrics) async {
     final db = await _database;
-    await db.insert(
-      'daily_metrics',
-      {
-        ...metrics.toMap(),
-        // Preserve caller-supplied synced flag instead of forcing 0.
-        // MockDataSeeder passes synced:1 — forcing 0 here was making the
-        // SyncEngine immediately overwrite seeded historical rows on the
-        // next 15-min tick, wiping all demo data silently.
-        'updatedAt': DateTime.now().millisecondsSinceEpoch,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _writeDailyMetrics(db, metrics);
+  }
+
+  Future<void> _writeDailyMetrics(
+    DatabaseExecutor db,
+    DailyMetricsRow metrics,
+  ) async {
+    await db.insert('daily_metrics', {
+      ...metrics.toMap(),
+      // Preserve caller-supplied synced flag instead of forcing 0.
+      // MockDataSeeder passes synced:1 — forcing 0 here was making the
+      // SyncEngine immediately overwrite seeded historical rows on the
+      // next 15-min tick, wiping all demo data silently.
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Persist metrics and the exact upload snapshot in one transaction.
+  /// An existing row keeps its retry state, including exhausted failures.
+  Future<void> persistMetricsAndQueue(
+    DailyMetricsRow metrics,
+    String payload,
+  ) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      await _writeDailyMetrics(txn, metrics);
+      await txn.insert(
+        'pending_sync',
+        PendingSyncRow(
+          date: metrics.date,
+          payload: payload,
+          retryCount: 0,
+          nextRetryAt: 0,
+          status: 'pending',
+        ).toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      await txn.update(
+        'pending_sync',
+        {'payload': payload},
+        where: 'date = ?',
+        whereArgs: [metrics.date],
+      );
+    });
+  }
+
+  /// Acknowledge only the snapshot that was sent; leave a newer row intact.
+  Future<void> acknowledgePendingSync(PendingSyncRow row) async {
+    final db = await _database;
+    await db.transaction((txn) async {
+      final removed = await txn.delete(
+        'pending_sync',
+        where: 'date = ? AND payload = ?',
+        whereArgs: [row.date, row.payload],
+      );
+      if (removed == 1) {
+        await txn.update(
+          'daily_metrics',
+          {'synced': 1, 'updatedAt': DateTime.now().millisecondsSinceEpoch},
+          where: 'date = ?',
+          whereArgs: [row.date],
+        );
+      }
+    });
   }
 
   /// Fetch daily metrics row for a specific date. Null if not yet computed.
@@ -405,9 +470,9 @@ class SQLiteStore {
   // ── Pending Sync Queue ─────────────────────────────────────────────────────
 
   /// Enqueue a sync payload for retry.
-  /// Uses INSERT OR REPLACE on date (composite key) — one row per user per day.
-  /// If an entry already exists for this date, replaces the payload while
-  /// preserving retryCount and nextRetryAt backoff schedule.
+  /// Uses INSERT OR REPLACE on date (primary key) — one row per date.
+  /// Replaces the supplied row. Use persistMetricsAndQueue for new snapshots
+  /// that must preserve an existing retry schedule.
   Future<void> enqueuePendingSync(PendingSyncRow row) async {
     final db = await _database;
     await db.insert(
@@ -433,10 +498,7 @@ class SQLiteStore {
   /// Fetch all pending syncs (for metrics/observability).
   Future<List<PendingSyncRow>> getAllPendingSyncs() async {
     final db = await _database;
-    final rows = await db.query(
-      'pending_sync',
-      orderBy: 'nextRetryAt ASC',
-    );
+    final rows = await db.query('pending_sync', orderBy: 'nextRetryAt ASC');
     return rows.map(PendingSyncRow.fromMap).toList();
   }
 
@@ -461,20 +523,30 @@ class SQLiteStore {
   /// Update retry count and next retry time for a failed sync.
   /// ENG-03, ENG-04: Exponential backoff capped at max 1hr, max 20 retries.
   /// Does NOT delete on max retries exceeded — retains in 'failed' state for manual recovery.
-  Future<void> updatePendingSyncRetry(String date, int retryCount,
-      {int? nextRetryAt}) async {
+  Future<void> updatePendingSyncRetry(
+    String date,
+    int retryCount, {
+    int? nextRetryAt,
+  }) async {
     final db = await _database;
     // Exponential backoff: base 1s, max 1hr (3_600_000ms), max 20 retries
-    const baseBackoffMs = 1_000;
+    const baseBackoffMs = backoffBaseMs;
     const maxBackoffMs = 3_600_000;
     const maxRetries = 20;
 
     // Calculate backoff: base * 2^(retryCount-1), capped at maxBackoffMs
-    final backoffMs = math.min(baseBackoffMs * math.pow(2, retryCount - 1), maxBackoffMs);
-    final calculatedNextRetryAt = nextRetryAt ?? DateTime.now().millisecondsSinceEpoch + backoffMs;
+    final backoffMs = math.min(
+      baseBackoffMs * (1 << math.min(12, math.max(0, retryCount - 1))),
+      maxBackoffMs,
+    );
+    final calculatedNextRetryAt =
+        nextRetryAt ?? DateTime.now().millisecondsSinceEpoch + backoffMs;
 
     // Clamp to max 1hr backoff max
-    final clampedNextRetryAt = math.min(calculatedNextRetryAt, DateTime.now().millisecondsSinceEpoch + maxBackoffMs);
+    final clampedNextRetryAt = math.min(
+      calculatedNextRetryAt,
+      DateTime.now().millisecondsSinceEpoch + maxBackoffMs,
+    );
 
     await db.update(
       'pending_sync',
@@ -507,8 +579,9 @@ class SQLiteStore {
   /// Fetch break events for a specific date from app_events.
   Future<List<AppEvent>> getBreaksForDate(String date) async {
     final db = await _database;
-    final start = DateTime.parse(date)
-        .copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
+    final start = DateTime.parse(
+      date,
+    ).copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
     final end = start.add(const Duration(days: 1));
 
     final rows = await db.query(
@@ -520,18 +593,20 @@ class SQLiteStore {
     );
 
     return rows
-        .map((r) => AppEvent(
-              id: r['id'].toString(),
-              timestamp: r['timestamp'] as int,
-              appId: r['appId'] as String,
-              category: Category.fromString(r['category'] as String),
-              durationMs: r['durationMs'] as int,
-              eventType: EventTypeExt.fromString(r['eventType'] as String),
-              deviceType: DeviceType.values.firstWhere(
-                (d) => d.name == (r['deviceType'] as String),
-                orElse: () => DeviceType.phone,
-              ),
-            ))
+        .map(
+          (r) => AppEvent(
+            id: r['id'].toString(),
+            timestamp: r['timestamp'] as int,
+            appId: r['appId'] as String,
+            category: Category.fromString(r['category'] as String),
+            durationMs: r['durationMs'] as int,
+            eventType: EventTypeExt.fromString(r['eventType'] as String),
+            deviceType: DeviceType.values.firstWhere(
+              (d) => d.name == (r['deviceType'] as String),
+              orElse: () => DeviceType.phone,
+            ),
+          ),
+        )
         .toList();
   }
 
@@ -548,6 +623,8 @@ class SQLiteStore {
   }
 
   Future<void> close() async {
+    final opening = _opening;
+    if (opening != null) await opening;
     await _db?.close();
     _db = null;
   }
