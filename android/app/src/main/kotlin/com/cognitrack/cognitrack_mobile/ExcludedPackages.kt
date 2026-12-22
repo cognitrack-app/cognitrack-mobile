@@ -9,7 +9,7 @@ package com.cognitrack.cognitrack_mobile
  * ForegroundService to ensure consistent filtering.
  */
 object ExcludedPackages {
-    const val LAUNCHER_PACKAGES = setOf(
+    val LAUNCHER_PACKAGES = setOf(
         "com.android.launcher",              // AOSP generic
         "com.android.launcher3",             // AOSP Launcher3
         "com.google.android.apps.nexuslauncher", // Pixel 6+

@@ -32,6 +32,8 @@ class UsageStatsCollector {
           .invokeMethod<bool>('hasPermission')
           .timeout(const Duration(seconds: 3), onTimeout: () => false);
       return result ?? false;
+    } on MissingPluginException {
+      return false;
     } on PlatformException catch (e) {
       debugPrint('[UsageStatsCollector] hasPermission error: $e');
       return false;
@@ -80,10 +82,12 @@ class UsageStatsCollector {
   Future<List<AppEvent>> _queryEventsBatch(int startMs, int endMs) async {
     List<dynamic>? raw;
     try {
-      raw = await _channel.invokeMethod<List<dynamic>>(
-        'queryEvents',
-        {'startMs': startMs, 'endMs': endMs},
-      ).timeout(const Duration(seconds: 10), onTimeout: () => <dynamic>[]);
+      raw = await _channel
+          .invokeMethod<List<dynamic>>('queryEvents', {
+            'startMs': startMs,
+            'endMs': endMs,
+          })
+          .timeout(const Duration(seconds: 10), onTimeout: () => <dynamic>[]);
     } on PlatformException catch (e) {
       debugPrint('[UsageStatsCollector] queryEvents batch error: $e');
       return [];
@@ -101,21 +105,25 @@ class UsageStatsCollector {
       final appId = normalizeAppId(packageName, Platform.android);
       final category = resolveCategory(appId);
 
-      events.add(AppEvent(
-        id: '${timestamp}_${packageName.hashCode}',
-        timestamp: timestamp,
-        appId: appId,
-        category: category,
-        durationMs: durationMs,
-        eventType: EventTypeExt.fromString(eventType),
-        deviceType: DeviceType.phone,
-      ));
+      events.add(
+        AppEvent(
+          id: '${timestamp}_${packageName.hashCode}',
+          timestamp: timestamp,
+          appId: appId,
+          category: category,
+          durationMs: durationMs,
+          eventType: EventTypeExt.fromString(eventType),
+          deviceType: DeviceType.phone,
+        ),
+      );
     }
     return events;
   }
 
+  void clearUsageEventsHandler() => _channel.setMethodCallHandler(null);
+
   /// Listen for background usage events broadcast by ForegroundService.
-  void setUsageEventsHandler(void Function(List<AppEvent>) handler) {
+  void setUsageEventsHandler(Future<void> Function(List<AppEvent>) handler) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onUsageEvents') {
         final raw = call.arguments as List<dynamic>?;
@@ -128,7 +136,8 @@ class UsageStatsCollector {
           final eventType = m['eventType'] as String? ?? 'switch';
 
           // Skip internal sync-trigger markers written by Android Worker
-          if (eventType == 'sync_trigger' || packageName == 'cognitrack_sync_trigger') {
+          if (eventType == 'sync_trigger' ||
+              packageName == 'cognitrack_sync_trigger') {
             continue;
           }
 
@@ -138,17 +147,19 @@ class UsageStatsCollector {
           final appId = normalizeAppId(packageName, Platform.android);
           final category = resolveCategory(appId);
 
-          events.add(AppEvent(
-            id: '${timestamp}_${packageName.hashCode}',
-            timestamp: timestamp,
-            appId: appId,
-            category: category,
-            durationMs: durationMs,
-            eventType: EventTypeExt.fromString(eventType),
-            deviceType: DeviceType.phone,
-          ));
+          events.add(
+            AppEvent(
+              id: '${timestamp}_${packageName.hashCode}',
+              timestamp: timestamp,
+              appId: appId,
+              category: category,
+              durationMs: durationMs,
+              eventType: EventTypeExt.fromString(eventType),
+              deviceType: DeviceType.phone,
+            ),
+          );
         }
-        handler(events);
+        await handler(events);
       }
     });
   }

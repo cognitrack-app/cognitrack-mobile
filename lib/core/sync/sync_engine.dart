@@ -7,7 +7,7 @@
 ///
 /// Offline behaviour:
 ///   - Failed syncs are written to pending_sync SQLite table
-///   - Exponential backoff: 30s → 60s → 120s → 240s (max 4 retries)
+///   - Exponential backoff: 1s → 1h (max 20 retries; retain failed records)
 ///   - Queue flushes automatically when connectivity is restored
 // ignore_for_file: unawaited_futures
 library;
@@ -15,7 +15,6 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
-import 'dart:ui' as ui;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -29,7 +28,6 @@ import '../cognitive_engine/constants.dart'; // schema version
 import '../database/sqlite_store.dart';
 import '../device_id.dart';
 import 'firestore_client.dart';
-import 'package:flutter/foundation.dart' hide Category;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import '../../platform/android/screen_on_receiver.dart';
@@ -61,17 +59,17 @@ class SyncHealthMetrics {
   });
 
   Map<String, dynamic> toJson() => {
-        'lastSyncAt': lastSyncAt?.toIso8601String(),
-        'lastSyncAttemptAt': lastSyncAttemptAt?.toIso8601String(),
-        'pendingQueueSize': pendingQueueSize,
-        'failedSyncCount': failedSyncCount,
-        'totalSyncsToday': totalSyncsToday,
-        'successfulSyncsToday': successfulSyncsToday,
-        'lastSyncDurationMs': lastSyncDuration?.inMilliseconds,
-        'lastError': lastError,
-        'isOnline': isOnline,
-        'isSyncing': isSyncing,
-      };
+    'lastSyncAt': lastSyncAt?.toIso8601String(),
+    'lastSyncAttemptAt': lastSyncAttemptAt?.toIso8601String(),
+    'pendingQueueSize': pendingQueueSize,
+    'failedSyncCount': failedSyncCount,
+    'totalSyncsToday': totalSyncsToday,
+    'successfulSyncsToday': successfulSyncsToday,
+    'lastSyncDurationMs': lastSyncDuration?.inMilliseconds,
+    'lastError': lastError,
+    'isOnline': isOnline,
+    'isSyncing': isSyncing,
+  };
 }
 
 /// SyncEngine — 15-minute batch sync of computed phone metrics to Firestore.
@@ -83,7 +81,7 @@ class SyncHealthMetrics {
 ///
 /// Offline behaviour:
 ///   - Failed syncs are written to pending_sync SQLite table
-///   - Exponential backoff: 30s → 60s → 120s → 240s (max 4 retries)
+///   - Exponential backoff: 1s → 1h (max 20 retries; retain failed records)
 ///   - Queue flushes automatically when connectivity is restored
 class SyncEngine with WidgetsBindingObserver {
   final SQLiteStore _store;
@@ -91,6 +89,7 @@ class SyncEngine with WidgetsBindingObserver {
   final Connectivity _connectivity;
   // BUG-05 / BUG-16: inject singleton — not constructed per-sync
   final ScreenOnReceiver _screenOnReceiver;
+  final Future<String> Function()? _resolveDeviceId;
 
   Timer? _periodicTimer;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
@@ -101,18 +100,13 @@ class SyncEngine with WidgetsBindingObserver {
   // B2 FIX: debounced sync after event writes (ENG-01).
   // 10s debounce, 30s max wait — flush on event stream calm.
   // Prevents duplicate Firestore writes when events arrive rapidly.
-  bool _debouncedSyncing = false;
   Timer? _debounceTimer;
   Timer? _maxWaitTimer;
-  static const _debounceMs = 10_000;      // 10s
-  static const _maxWaitMs = 30_000;      // 30s
-  int _debounceStartMs = 0;              // timestamp when debounce started
+  static const _debounceMs = 10_000; // 10s
+  static const _maxWaitMs = 30_000; // 30s
 
   // MethodChannel for native sync-trigger coordination (Android Worker → Dart)
-  late final MethodChannel _triggerChannel = MethodChannel(
-    ui.PlatformDispatcher.instance.defaultBinaryMessenger,
-    'cognitrack/sync_trigger',
-  );
+  static const _triggerChannel = MethodChannel('cognitrack/sync_trigger');
   int _successfulSyncsToday = 0;
   int _totalSyncsToday = 0;
   String? _lastSyncDate;
@@ -120,8 +114,10 @@ class SyncEngine with WidgetsBindingObserver {
   // The 15-min timer, AppLifecycleState.paused, connectivity-restore, and
   // manual refresh() can all fire simultaneously. Without this flag,
   // _flushPendingQueue() is entered concurrently and fires duplicate Firestore
-  // writes + races on _store.deletePendingSync(row.id!).
+  // writes and races on local queue acknowledgements.
   bool _isSyncing = false;
+  bool _started = false;
+  bool _stopped = false;
 
   // demo mode — set to true by main_demo.dart via the isDemo constructor param.
   // When true, syncNow() and _flushPendingQueue() are no-ops so no real data
@@ -138,30 +134,40 @@ class SyncEngine with WidgetsBindingObserver {
     required FirestoreClient client,
     Connectivity? connectivity,
     ScreenOnReceiver? screenOnReceiver,
+    Future<String> Function()? resolveDeviceId,
     bool isDemo = false,
-  })  : _store = store,
-        _client = client,
-        _connectivity = connectivity ?? Connectivity(),
-        _screenOnReceiver = screenOnReceiver ?? ScreenOnReceiver(),
-        _isDemo = isDemo;
+  }) : _store = store,
+       _client = client,
+       _connectivity = connectivity ?? Connectivity(),
+       _screenOnReceiver = screenOnReceiver ?? ScreenOnReceiver(),
+       _resolveDeviceId = resolveDeviceId,
+       _isDemo = isDemo;
 
   /// Stream of sync health metrics for observability / debugging UI
   Stream<SyncHealthMetrics> get metricsStream => _metricsController.stream;
 
   /// Current sync health snapshot
   Future<SyncHealthMetrics> getMetrics() async {
-    final pending = await _store.getReadyPendingSyncs();
     final allPending = await _store.getAllPendingSyncs();
-    final failedCount = allPending.where((r) => r.retryCount >= 4).length;
+    final failedCount = allPending.where((r) => r.status == 'failed').length;
 
     // Check actual connectivity, not just that _connectivity object exists
-    final connectivityResults = await _connectivity.checkConnectivity();
-    final hasConnection = connectivityResults.any((r) => r != ConnectivityResult.none);
+    var hasConnection = false;
+    if (!_isDemo) {
+      try {
+        final connectivityResults = await _connectivity.checkConnectivity();
+        hasConnection = connectivityResults.any(
+          (r) => r != ConnectivityResult.none,
+        );
+      } on MissingPluginException {
+        // A platform without this plugin cannot establish connectivity status.
+      }
+    }
 
     return SyncHealthMetrics(
       lastSyncAt: _lastSyncAt,
       lastSyncAttemptAt: _lastSyncAttemptAt,
-      pendingQueueSize: pending.length,
+      pendingQueueSize: allPending.where((r) => r.status == 'pending').length,
       failedSyncCount: failedCount,
       totalSyncsToday: _totalSyncsToday,
       successfulSyncsToday: _successfulSyncsToday,
@@ -173,9 +179,13 @@ class SyncEngine with WidgetsBindingObserver {
   }
 
   void _emitMetrics() {
-    getMetrics().then(_metricsController.add).catchError((e) {
-      debugPrint('[SyncEngine] Failed to emit metrics: $e');
-    });
+    getMetrics()
+        .then((metrics) {
+          if (!_metricsController.isClosed) _metricsController.add(metrics);
+        })
+        .catchError((Object e) {
+          debugPrint('[SyncEngine] Failed to emit metrics: $e');
+        });
   }
 
   // ── Debounced sync ──────────────────────────────────────────────────────
@@ -185,6 +195,7 @@ class SyncEngine with WidgetsBindingObserver {
   /// Each call resets the debounce timer; the max-wait timer is created once
   /// and fires if the debounce never completes.
   void triggerDebouncedSync() {
+    if (_isDemo || _stopped) return;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: _debounceMs), () {
       _debounceTimer = null;
@@ -193,14 +204,12 @@ class SyncEngine with WidgetsBindingObserver {
       unawaited(syncNow());
     });
     // Only create the max-wait timer if it doesn't already exist
-    if (_maxWaitTimer == null) {
-      _maxWaitTimer = Timer(const Duration(milliseconds: _maxWaitMs), () {
-        _maxWaitTimer = null;
-        _debounceTimer?.cancel();
-        _debounceTimer = null;
-        unawaited(syncNow());
-      });
-    }
+    _maxWaitTimer ??= Timer(const Duration(milliseconds: _maxWaitMs), () {
+      _maxWaitTimer = null;
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      unawaited(syncNow());
+    });
   }
 
   /// Cancel any pending debounced sync. Call before shutdown.
@@ -214,9 +223,11 @@ class SyncEngine with WidgetsBindingObserver {
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
   void start() {
+    if (_isDemo || _started || _stopped) return;
+    _started = true;
     WidgetsBinding.instance.addObserver(this);
     // Drain any pending sync trigger from Android Worker (app was closed)
-    _drainPendingSyncTrigger();
+    if (io.Platform.isAndroid) unawaited(_drainPendingSyncTrigger());
     // 15-minute periodic sync
     _periodicTimer = Timer.periodic(
       const Duration(minutes: _syncIntervalMinutes),
@@ -226,7 +237,7 @@ class SyncEngine with WidgetsBindingObserver {
     // Sync when connectivity is restored
     _connectivitySub = _connectivity.onConnectivityChanged.listen((results) {
       final hasConnection = results.any((r) => r != ConnectivityResult.none);
-      if (hasConnection) unawaited(_flushPendingQueue());
+      if (hasConnection) unawaited(syncNow());
     });
   }
 
@@ -247,7 +258,10 @@ class SyncEngine with WidgetsBindingObserver {
   }
 
   void stop() {
-    WidgetsBinding.instance.removeObserver(this);
+    if (_stopped) return;
+    _stopped = true;
+    cancelDebouncedSync();
+    if (_started) WidgetsBinding.instance.removeObserver(this);
     _periodicTimer?.cancel();
     _connectivitySub?.cancel();
     _metricsController.close();
@@ -259,10 +273,12 @@ class SyncEngine with WidgetsBindingObserver {
       // didChangeAppLifecycleState cannot be async, so we attach an error
       // handler inline. An unhandled exception inside syncNow() would otherwise
       // become an uncaught zone error crashing the dart:async error handler.
-      unawaited(syncNow().catchError(
-        (Object e, StackTrace st) =>
-            debugPrint('[SyncEngine] paused sync error: $e\n$st'),
-      ));
+      unawaited(
+        syncNow().catchError(
+          (Object e, StackTrace st) =>
+              debugPrint('[SyncEngine] paused sync error: $e\n$st'),
+        ),
+      );
     }
   }
 
@@ -280,7 +296,7 @@ class SyncEngine with WidgetsBindingObserver {
       return;
     }
     // B1 FIX: early-exit if a sync is already in progress.
-    if (!_client.isAuthenticated || _isSyncing) return;
+    if (!_client.isAuthenticated || _isSyncing || _stopped) return;
     _isSyncing = true;
     _emitMetrics();
 
@@ -302,60 +318,35 @@ class SyncEngine with WidgetsBindingObserver {
     if (io.Platform.isAndroid &&
         _lastSyncDate != null &&
         _lastSyncDate != today) {
-      debugPrint('[SyncEngine] Day rollover detected: $_lastSyncDate → $today, resetting pickup counter');
+      debugPrint(
+        '[SyncEngine] Day rollover detected: $_lastSyncDate → $today, resetting pickup counter',
+      );
       await _screenOnReceiver.resetCounter().catchError(
         (Object e) => debugPrint('[SyncEngine] resetCounter failed: $e'),
       );
     }
     _lastSyncDate = today;
 
-    // Build payload once. On Firestore failure, pass this same object to
-    // _enqueuePendingSync so the retry queue always matches local DB state.
-    // (BUG-B: avoids a second _buildPayload() call that races new events)
-    PhoneSyncPayload? payload;
     try {
-      payload = await _buildPayload(today);
-
-      // H1 FIX: guard against writing an all-zero row on fresh install.
-      // On first launch mid-day, getEventsForDate() returns [] because the
-      // foreground service hasn't collected anything yet. Upserting a zero
-      // row would overwrite any existing Firestore data for today with zeros.
-      // Skip the upsert entirely and let the next 15-min tick do it properly.
-      if (payload.totalSwitches == 0 && payload.totalScreenTime < 0.001) {
-        debugPrint('[SyncEngine] no events yet — skipping zero upsert.');
-        _lastSyncAttemptAt = DateTime.now();
-        _lastSyncDuration = DateTime.now().difference(syncStart);
-        _emitMetrics();
-        return;
+      final events = await _store.getEventsForDate(today);
+      if (events.isNotEmpty) {
+        final payload = await _buildPayload(today, events);
+        // Never overwrite existing cloud data with a fresh-install zero row.
+        if (payload.totalSwitches != 0 || payload.totalScreenTime >= 0.001) {
+          await _store.persistMetricsAndQueue(
+            _payloadToMetricsRow(payload),
+            jsonEncode(payload.toFirestore()),
+          );
+        }
       }
-
-      // ✅ ALWAYS persist locally first, regardless of Firestore outcome
-      await _store.upsertDailyMetrics(_payloadToMetricsRow(payload));
-
-      await _client.writePhoneMetrics(payload);
-
-      // Mark as synced in local DB
-      await _store.markSynced(today);
-      _lastSyncAt = DateTime.now();
-      _lastSyncAttemptAt = DateTime.now();
-      _lastSyncDuration = DateTime.now().difference(syncStart);
-      _lastError = null;
-      _successfulSyncsToday++;
-
-      // Also update device lastSeen
-      await _client.updateDeviceLastSeen(payload.deviceId);
-
-      // Flush any pending queue items now that we're online
-      await _flushPendingQueue();
+      // Retry older rows even when the new day has no activity yet.
+      if (await _flushPendingQueue()) _successfulSyncsToday++;
     } catch (e) {
-      // Offline or transient error — enqueue the already-built payload.
-      // If _buildPayload itself threw, payload is null and _enqueuePendingSync
-      // will log + return without crashing.
+      _lastError = e.toString();
+      debugPrint('[SyncEngine] sync failed: $e');
+    } finally {
       _lastSyncAttemptAt = DateTime.now();
       _lastSyncDuration = DateTime.now().difference(syncStart);
-      _lastError = e.toString();
-      await _enqueuePendingSync(today, prebuiltPayload: payload);
-    } finally {
       _isSyncing = false;
       _emitMetrics();
     }
@@ -363,19 +354,25 @@ class SyncEngine with WidgetsBindingObserver {
 
   // ── Payload builder ───────────────────────────────────────────────────────
 
-  Future<PhoneSyncPayload> _buildPayload(String date) async {
-    final events = await _store.getEventsForDate(date);
+  Future<PhoneSyncPayload> _buildPayload(
+    String date,
+    List<AppEvent> events,
+  ) async {
     final report = calculateCognitiveDebt(events);
 
     // Compute phone-specific extras
-    final totalSwitches =
-        events.where((e) => e.eventType == EventType.switch_).length;
+    final totalSwitches = events
+        .where((e) => e.eventType == EventType.switch_)
+        .length;
     // BUG-05: reuse injected singleton — no new channel handle per sync
-    final totalPickups = await _screenOnReceiver.getTodayPickupCount();
+    final totalPickups = io.Platform.isAndroid
+        ? await _screenOnReceiver.getTodayPickupCount()
+        : events.where((event) => event.eventType == EventType.pickup).length;
 
     // Switch velocity peak (busiest 5-min window)
-    final switchEvents =
-        events.where((e) => e.eventType == EventType.switch_).toList();
+    final switchEvents = events
+        .where((e) => e.eventType == EventType.switch_)
+        .toList();
 
     // Scan all 5-min windows and keep the maximum
     double velocityPeak = 0.0;
@@ -404,7 +401,7 @@ class SyncEngine with WidgetsBindingObserver {
     // Function can compute recovery_verified_break_minutes and recovery radar.
     final breakEvents = extractBreakEvents(events, report.hourlyDebt);
 
-    final deviceId = await _getDeviceId();
+    final deviceId = await (_resolveDeviceId?.call() ?? _getDeviceId());
     final timezone = await _getDeviceTimezone();
 
     return PhoneSyncPayload(
@@ -435,7 +432,12 @@ class SyncEngine with WidgetsBindingObserver {
   ) {
     if (switchMs == 0) {
       return const CategoryBreakdown(
-        productive: 0, tools: 0, entertainment: 0, social: 0, passiveWaste: 0);
+        productive: 0,
+        tools: 0,
+        entertainment: 0,
+        social: 0,
+        passiveWaste: 0,
+      );
     }
 
     final msPerCategory = <Category, int>{};
@@ -479,131 +481,47 @@ class SyncEngine with WidgetsBindingObserver {
 
   // ── Pending queue ─────────────────────────────────────────────────────────
 
-  /// Enqueue [date]'s metrics for offline retry.
-  ///
-  /// [prebuiltPayload] should be passed whenever the payload was already
-  /// computed by the calling path (BUG-B: avoids a second _buildPayload()
-  /// that races new events inserted between the two builds).
-  Future<void> _enqueuePendingSync(
-    String date, {
-    PhoneSyncPayload? prebuiltPayload,
-  }) async {
-    try {
-      // B2 FIX: always persist the *latest* payload.
-      // Previously, if an entry already existed (e.g. device went offline at
-      // 09:00 and stayed offline until 18:00), we returned early and the queue
-      // permanently held stale 09:00 data, losing 9 hours of events.
-      // Now we upsert: insert on first failure, UPDATE on every subsequent one.
-      final payload = prebuiltPayload ?? await _buildPayload(date);
-      final serialised = jsonEncode(payload.toFirestore());
-
-      final existing = await _store.getPendingSyncForDate(date);
-      if (existing != null) {
-        // Replace the stale payload with the fresher one; keep retryCount/backoff.
-        await _store.updatePendingSyncPayload(existing.id!, serialised);
-      } else {
-        await _store.enqueuePendingSync(PendingSyncRow(
-          date: date,
-          payload: serialised,
-          retryCount: 0,
-          nextRetryAt: DateTime.now().millisecondsSinceEpoch +
-              backoffBaseMs, // first retry in 30s
-        ));
-      }
-    } catch (e, st) {
-      debugPrint('[SyncEngine] _enqueuePendingSync failed: $e\n$st');
-    }
-  }
-
-  Future<void> _flushPendingQueue() async {
-    // Demo guard: never flush the offline queue in demo mode.
-    if (_isDemo) return;
-    if (!_client.isAuthenticated) return;
-
+  /// Send only due rows. All new snapshots are persisted before this point.
+  Future<bool> _flushPendingQueue() async {
+    if (_isDemo || _stopped || !_client.isAuthenticated) return false;
     final pending = await _store.getReadyPendingSyncs();
+    var delivered = false;
     for (final row in pending) {
-      // ENG-03, ENG-04: Try every row regardless of retry count — just pace it.
-      // Rows that fail repeatedly stay in 'failed' state with backoff; they are
-      // retried on each flush cycle so data eventually leaves the phone.
-
+      if (_stopped || !_client.isAuthenticated) break;
       try {
-        final firestoreMap =
-            Map<String, dynamic>.from(jsonDecode(row.payload) as Map);
-
-        // SCHEMA MIGRATION: Handle older payload versions gracefully.
-        // v1 payloads won't have schemaVersion or break_events.
-        // Default schemaVersion to 1 for backward compatibility.
-        final schemaVersion =
-            (firestoreMap['schemaVersion'] as num?)?.toInt() ?? 1;
-
-        final payload = PhoneSyncPayload(
-          date: firestoreMap['date'] as String,
-          deviceId: firestoreMap['deviceId'] as String,
-          platform: firestoreMap['platform'] as String,
-          cognitiveDebt: (firestoreMap['cognitiveDebt'] as num).toDouble(),
-          cognitiveLoadPct:
-              (firestoreMap['cognitiveLoadPct'] as num).toDouble(),
-          wmCapacityRemaining:
-              (firestoreMap['wmCapacityRemaining'] as num).toDouble(),
-          residueAtEOD: (firestoreMap['residueAtEOD'] as num).toDouble(),
-          totalScreenTime: (firestoreMap['totalScreenTime'] as num).toDouble(),
-          // BUG-01: Firestore returns num (possibly double); use .toInt()
-          totalSwitches: (firestoreMap['totalSwitches'] as num).toInt(),
-          totalPickups: (firestoreMap['totalPickups'] as num).toInt(),
-          switchVelocityPeak:
-              (firestoreMap['switchVelocityPeak'] as num).toDouble(),
-          categoryBreakdown: CategoryBreakdown.fromMap(
-              firestoreMap['categoryBreakdown'] as Map<String, dynamic>),
-          // Peak load hour defaults to 0
-          peakLoadHour: (firestoreMap['peakLoadHour'] as num?)?.toInt() ?? 0,
-          hourlyLoad: (firestoreMap['hourlyLoad'] as List)
-              .map((e) => (e as num).toDouble())
-              .toList(),
-          lastUpdated: firestoreMap['lastUpdated'] as String,
-          breakEvents: schemaVersion >= 2
-              ? (firestoreMap['break_events'] as List? ?? [])
-                  .map((b) => BreakEvent(
-                        startTime: b['start_time'] as String,
-                        endTime: b['end_time'] as String,
-                        activityType: b['activity_type'] as String,
-                        durationMinutes: (b['duration_minutes'] as num).toInt(),
-                        debtBefore: (b['debt_before'] as num).toDouble(),
-                        debtAfter: (b['debt_after'] as num).toDouble(),
-                        ptsRecovered: (b['pts_recovered'] as num).toDouble(),
-                        efficiencyPct: (b['efficiency_pct'] as num).toInt(),
-                      ))
-                  .toList()
-              : const [],
-          schemaVersion: schemaVersion,
+        final payload = PhoneSyncPayload.fromFirestore(
+          Map<String, dynamic>.from(jsonDecode(row.payload) as Map),
         );
-
-        await _client.writePhoneMetrics(payload);
-        if (row.id != null) await _store.deletePendingSync(row.id!);
-        await _store.markSynced(row.date);
-        _lastSyncAt = DateTime.now();
-      } catch (e, st) {
-        debugPrint('[SyncEngine] _flushPendingQueue retry failed: $e\n$st');
-        // Increment retry count with backoff
-        if (row.id != null) {
-          final backoffMs =
-              backoffBaseMs * (1 << row.retryCount); // 30s, 60s, 120s, 240s
-          await _store.updatePendingSyncRetry(
-            row.id!,
-            row.retryCount + 1,
-            nextRetryAt: DateTime.now().millisecondsSinceEpoch + backoffMs,
-          );
+        if (payload.date != row.date) {
+          throw const FormatException('Queue date does not match payload date');
         }
+        await _client.writePhoneMetrics(payload);
+        await _store.acknowledgePendingSync(row);
+        _lastSyncAt = DateTime.now();
+        _lastError = null;
+        delivered = true;
+        try {
+          await _client.updateDeviceLastSeen(payload.deviceId);
+        } catch (e) {
+          // A heartbeat failure does not invalidate an acknowledged upload.
+          debugPrint('[SyncEngine] device heartbeat failed: $e');
+        }
+      } catch (e, st) {
+        _lastError = e.toString();
+        debugPrint('[SyncEngine] pending retry failed: $e\n$st');
+        await _store.updatePendingSyncRetry(row.date, row.retryCount + 1);
       }
     }
+    return delivered;
   }
 
   // ── Device registration ────────────────────────────────────────────────────
 
   /// Register device on first launch. Safe to call on every launch (idempotent).
   Future<void> registerDevice() async {
-    if (!_client.isAuthenticated) return;
+    if (_isDemo || _stopped || !_client.isAuthenticated) return;
 
-    final deviceId = await _getDeviceId();
+    final deviceId = await (_resolveDeviceId?.call() ?? _getDeviceId());
 
     // B6 FIX: Platform.localHostname leaks a user-identifiable string
     // (e.g. "gaurav-galaxy-s24"). Use the model number only — no username.
@@ -633,13 +551,16 @@ class SyncEngine with WidgetsBindingObserver {
   static const _secureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     // ENG-15: App Group for cross-extension data sharing (iOS DeviceActivityMonitorExtension)
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device, groupId: 'group.cognitrack'),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+      groupId: 'group.cognitrack',
+    ),
   );
   static const _fallbackKey = 'cognitrack_fallback_device_uuid';
   // App Group identifier for cross-extension data sharing (iOS)
   // Must match the App Group configured in Xcode (e.g., "group.cognitrack")
-  static const _appGroupId = 'group.cognitrack';
-  static const _fallbackKeyAppGroup = 'cognitrack_fallback_device_uuid_appgroup';
+  static const _fallbackKeyAppGroup =
+      'cognitrack_fallback_device_uuid_appgroup';
 
   Future<String> _getDeviceId() async {
     if (_cachedDeviceId != null) return _cachedDeviceId!;
@@ -659,15 +580,25 @@ class SyncEngine with WidgetsBindingObserver {
         rawId = idfv;
       } else {
         // Try App Group first (shared with DeviceActivityMonitorExtension)
-        var stored = await _secureStorage.read(key: _fallbackKeyAppGroup, aOptions: AndroidOptions(encryptedSharedPreferences: true), iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device));
-        if (stored == null) {
-          // Fall back to main app Keychain
-          stored = await _secureStorage.read(key: _fallbackKey);
-        }
+        var stored = await _secureStorage.read(
+          key: _fallbackKeyAppGroup,
+          aOptions: const AndroidOptions(encryptedSharedPreferences: true),
+          iOptions: const IOSOptions(
+            accessibility: KeychainAccessibility.first_unlock_this_device,
+          ),
+        );
+        stored ??= await _secureStorage.read(key: _fallbackKey);
         if (stored == null) {
           stored = const Uuid().v4();
           // Write to both App Group (for extension access) and main Keychain
-          await _secureStorage.write(key: _fallbackKeyAppGroup, value: stored, aOptions: AndroidOptions(encryptedSharedPreferences: true), iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device));
+          await _secureStorage.write(
+            key: _fallbackKeyAppGroup,
+            value: stored,
+            aOptions: const AndroidOptions(encryptedSharedPreferences: true),
+            iOptions: const IOSOptions(
+              accessibility: KeychainAccessibility.first_unlock_this_device,
+            ),
+          );
           await _secureStorage.write(key: _fallbackKey, value: stored);
         }
         rawId = stored;
@@ -686,18 +617,18 @@ class SyncEngine with WidgetsBindingObserver {
       // For now, return the system timezone via Intl.DateTimeFormat equivalent.
       // On Flutter, we can use the package:intl or compute from local/UTC offset.
       final now = DateTime.now();
-      final utcNow = now.toUtc();
       final offsetMinutes = now.timeZoneOffset.inMinutes;
       final offsetHours = offsetMinutes / 60;
-      
+
       // Map common offsets to IANA zones (simplified mapping)
       // A production app would use a proper timezone database lookup.
       // For ENG-09, we capture the offset-based identifier.
       final sign = offsetMinutes >= 0 ? '+' : '-';
       final absHours = offsetHours.abs().toInt();
       final absMinutes = (offsetHours.abs() * 60) % 60;
-      final tzId = 'Etc/GMT${sign}${absHours.toString().padLeft(2, '0')}:${absMinutes.toString().padLeft(2, '0')}';
-      
+      final tzId =
+          'Etc/GMT$sign${absHours.toString().padLeft(2, '0')}:${absMinutes.toString().padLeft(2, '0')}';
+
       return tzId;
     } catch (e) {
       debugPrint('[SyncEngine] Failed to get timezone: $e');
@@ -706,19 +637,19 @@ class SyncEngine with WidgetsBindingObserver {
   }
 
   DailyMetricsRow _payloadToMetricsRow(PhoneSyncPayload p) => DailyMetricsRow(
-        date: p.date,
-        cognitiveDebt: p.cognitiveDebt,
-        cognitiveLoadPct: p.cognitiveLoadPct,
-        wmCapacityRemaining: p.wmCapacityRemaining,
-        residueAtEOD: p.residueAtEOD,
-        totalSwitches: p.totalSwitches,
-        totalPickups: p.totalPickups,
-        totalScreenTime: p.totalScreenTime,
-        switchVelocityPeak: p.switchVelocityPeak,
-        peakLoadHour: p.peakLoadHour,
-        hourlyLoad: jsonEncode(p.hourlyLoad),
-        categoryBreakdown: jsonEncode(p.categoryBreakdown.toMap()),
-        synced: 0,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      );
+    date: p.date,
+    cognitiveDebt: p.cognitiveDebt,
+    cognitiveLoadPct: p.cognitiveLoadPct,
+    wmCapacityRemaining: p.wmCapacityRemaining,
+    residueAtEOD: p.residueAtEOD,
+    totalSwitches: p.totalSwitches,
+    totalPickups: p.totalPickups,
+    totalScreenTime: p.totalScreenTime,
+    switchVelocityPeak: p.switchVelocityPeak,
+    peakLoadHour: p.peakLoadHour,
+    hourlyLoad: jsonEncode(p.hourlyLoad),
+    categoryBreakdown: jsonEncode(p.categoryBreakdown.toMap()),
+    synced: 0,
+    updatedAt: DateTime.now().millisecondsSinceEpoch,
+  );
 }

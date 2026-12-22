@@ -52,7 +52,8 @@ void main() {
       expect(pct(Category.entertainment), closeTo(0.0, 0.1));
 
       // Total should be ≤ 100 (tools not included in phone breakdown)
-      final total = pct(Category.productive) +
+      final total =
+          pct(Category.productive) +
           pct(Category.social) +
           pct(Category.passiveWaste) +
           pct(Category.entertainment);
@@ -82,11 +83,18 @@ void main() {
         peakLoadHour: 14,
         hourlyLoad: List.filled(24, 0.0),
         lastUpdated: '2024-11-14T18:00:00Z',
+        timezone: 'Europe/Copenhagen',
         schemaVersion: 2,
       );
 
       final map = payload.toFirestore();
 
+      expect(PhoneSyncPayload.fromFirestore(map).toFirestore(), map);
+      final legacy = Map<String, dynamic>.from(map)..remove('timezone');
+      expect(
+        () => PhoneSyncPayload.fromFirestore(legacy),
+        throwsFormatException,
+      );
       // Verify all 11 metric fields are present
       expect(map.containsKey('cognitiveDebt'), isTrue);
       expect(map.containsKey('cognitiveLoadPct'), isTrue);

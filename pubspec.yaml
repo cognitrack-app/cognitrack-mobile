@@ -4,7 +4,8 @@ publish_to: 'none'
 version: 1.0.0+1
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.11.0 <4.0.0'
+  flutter: '>=3.38.4'
 
 dependencies:
   flutter:
@@ -34,9 +35,6 @@ dependencies:
 
   # ── Notifications ───────────────────────────────────────────────────────────
   flutter_local_notifications: ^18.0.1
-
-  # ── Background Sync ────────────────────────────────────────────────────────
-  workmanager: ^0.10.10
 
   # ── UI Layer (Phase 4) ──────────────────────────────────────────────────────
   go_router: ^14.0.0

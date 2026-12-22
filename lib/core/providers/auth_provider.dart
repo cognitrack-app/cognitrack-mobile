@@ -8,8 +8,8 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AuthProvider extends ChangeNotifier {
-  final FirebaseAuth _auth;
-  final GoogleSignIn _googleSignIn;
+  final FirebaseAuth? _auth;
+  final GoogleSignIn? _googleSignIn;
   StreamSubscription<User?>? _sub;
   Timer? _timeoutTimer;
 
@@ -28,10 +28,14 @@ class AuthProvider extends ChangeNotifier {
     FirebaseAuth? auth,
     bool hasSeenOnboarding = false,
     bool isDemo = false,
-  })  : _auth = auth ?? FirebaseAuth.instance,
-        _googleSignIn = GoogleSignIn(),
-        _hasSeenOnboarding = hasSeenOnboarding,
-        _isDemo = isDemo {
+  }) : _auth = isDemo ? null : auth ?? FirebaseAuth.instance,
+       _googleSignIn = isDemo ? null : GoogleSignIn(),
+       _hasSeenOnboarding = hasSeenOnboarding,
+       _isDemo = isDemo {
+    if (_isDemo) {
+      _isChecked = true;
+      return;
+    }
     _timeoutTimer = Timer(const Duration(seconds: 2), () {
       if (!_isChecked) {
         _isChecked = true;
@@ -39,7 +43,7 @@ class AuthProvider extends ChangeNotifier {
       }
     });
 
-    _sub = _auth.authStateChanges().listen((user) {
+    _sub = _auth!.authStateChanges().listen((user) {
       _user = user;
       _isChecked = true;
       _timeoutTimer?.cancel();
@@ -47,6 +51,7 @@ class AuthProvider extends ChangeNotifier {
     });
   }
 
+  bool get isDemo => _isDemo;
   bool get isAuthenticated => _user != null || _demoAuthenticated;
   bool get isChecked => _isChecked;
   bool get hasSeenOnboarding => _hasSeenOnboarding;
@@ -54,7 +59,10 @@ class AuthProvider extends ChangeNotifier {
 
   Future<void> completeOnboarding() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('onboarding_done', true);
+    await prefs.setBool(
+      _isDemo ? 'onboarding_done_demo' : 'onboarding_done',
+      true,
+    );
     _hasSeenOnboarding = true;
     notifyListeners();
   }
@@ -81,7 +89,7 @@ class AuthProvider extends ChangeNotifier {
     }
 
     // Trigger the Google authentication flow
-    final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
+    final GoogleSignInAccount? googleUser = await _googleSignIn!.signIn();
     if (googleUser == null) {
       // User dismissed the picker — not an error
       return;
@@ -98,7 +106,7 @@ class AuthProvider extends ChangeNotifier {
     );
 
     // Sign in to Firebase with the Google credential
-    await _auth.signInWithCredential(credential);
+    await _auth!.signInWithCredential(credential);
   }
 
   // ── Sign Out ─────────────────────────────────────────────────────────────────────
@@ -106,11 +114,12 @@ class AuthProvider extends ChangeNotifier {
   Future<void> signOut() async {
     // Reset demo flag first so isAuthenticated becomes false immediately
     _demoAuthenticated = false;
+    if (_isDemo) {
+      notifyListeners();
+      return;
+    }
     // Sign out from both Firebase and Google (clears cached account too)
-    await Future.wait([
-      _auth.signOut(),
-      _googleSignIn.signOut(),
-    ]);
+    await Future.wait([_auth!.signOut(), _googleSignIn!.signOut()]);
     notifyListeners();
   }
 

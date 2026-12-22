@@ -44,8 +44,8 @@ const int syncPayloadSchemaVersion = 2;
 const int fiveMinMs = 5 * 60 * 1000; // 300,000 ms
 /// 7-day TTL for local event storage
 const int ttlSevenDaysMs = 7 * 24 * 60 * 60 * 1000; // 604,800,000 ms
-/// Base backoff for sync retry (30 seconds)
-const int backoffBaseMs = 30 * 1000; // 30,000 ms
+/// Base backoff for sync retry (1 second).
+const int backoffBaseMs = 1000;
 /// Velocity multiplier cap at 4 switches/min
 const int velocityCapSwitchesPerMin = 4;
 

@@ -14,7 +14,11 @@ import BackgroundTasks
         
         // Register BGAppRefresh task for background sync
         BGTaskScheduler.shared.register(forTaskWithIdentifier: bgSyncTaskIdentifier, using: nil) { task in
-            self.handleBackgroundSync(task: task as! BGAppRefreshTask)
+            guard let refresh = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            DispatchQueue.main.async { self.handleBackgroundSync(task: refresh) }
         }
         
         return super.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -52,35 +56,25 @@ import BackgroundTasks
         // Schedule next refresh
         scheduleBackgroundSync()
         
-        // Create a semaphore to wait for the sync to complete
-        let semaphore = DispatchSemaphore(value: 0)
-        var syncCompleted = false
-        
-        // Set expiration handler
-        task.expirationHandler = {
-            if !syncCompleted {
-                print("[CogniTrack] BGAppRefresh task expired")
-                semaphore.signal()
+        // A Flutter callback needs the main run loop. Never block it waiting
+        // for the reply, and complete the task at most once on that queue.
+        guard let controller = window?.rootViewController as? FlutterViewController else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+        var completed = false
+        let finish: (Bool) -> Void = { success in
+            DispatchQueue.main.async {
+                guard !completed else { return }
+                completed = true
+                task.setTaskCompleted(success: success)
             }
         }
-        
-        // Trigger sync via method channel
-        let controller = window?.rootViewController as? FlutterViewController
-        let channel = FlutterMethodChannel(name: "com.cognitrack/sync", binaryMessenger: controller!.binaryMessenger)
-        
+        task.expirationHandler = { finish(false) }
+        let channel = FlutterMethodChannel(name: "com.cognitrack/sync", binaryMessenger: controller.binaryMessenger)
         channel.invokeMethod("triggerBackgroundSync", arguments: nil) { result in
-            syncCompleted = true
-            if let error = result as? FlutterError {
-                print("[CogniTrack] Background sync failed: \(error.message ?? "unknown")")
-                task.setTaskCompleted(success: false)
-            } else {
-                print("[CogniTrack] Background sync completed")
-                task.setTaskCompleted(success: true)
-            }
-            semaphore.signal()
+            // Missing handlers (including demo) are not successful syncs.
+            finish(!(result is FlutterError) && (result as AnyObject?) !== FlutterMethodNotImplemented)
         }
-        
-        // Wait for sync to complete (with timeout)
-        _ = semaphore.wait(timeout: .now() + 25) // 25 seconds max
     }
 }

@@ -76,14 +76,14 @@ class AppEvent {
   });
 
   Map<String, dynamic> toMap() => {
-        'id': id,
-        'timestamp': timestamp,
-        'appId': appId,
-        'category': category.name,
-        'durationMs': durationMs,
-        'eventType': eventType.value,
-        'deviceType': deviceType.name,
-      };
+    'id': id,
+    'timestamp': timestamp,
+    'appId': appId,
+    'category': category.name,
+    'durationMs': durationMs,
+    'eventType': eventType.value,
+    'deviceType': deviceType.name,
+  };
 }
 
 class CognitiveState {
@@ -137,12 +137,12 @@ class CategoryBreakdown {
   });
 
   Map<String, dynamic> toMap() => {
-        'productive': productive,
-        'tools': tools,
-        'entertainment': entertainment,
-        'social': social,
-        'passiveWaste': passiveWaste,
-      };
+    'productive': productive,
+    'tools': tools,
+    'entertainment': entertainment,
+    'social': social,
+    'passiveWaste': passiveWaste,
+  };
 
   factory CategoryBreakdown.fromMap(Map<String, dynamic> m) =>
       CategoryBreakdown(
@@ -181,15 +181,15 @@ class BreakEvent {
   });
 
   Map<String, dynamic> toMap() => {
-        'start_time': startTime,
-        'end_time': endTime,
-        'activity_type': activityType,
-        'duration_minutes': durationMinutes,
-        'debt_before': debtBefore,
-        'debt_after': debtAfter,
-        'pts_recovered': ptsRecovered,
-        'efficiency_pct': efficiencyPct,
-      };
+    'start_time': startTime,
+    'end_time': endTime,
+    'activity_type': activityType,
+    'duration_minutes': durationMinutes,
+    'debt_before': debtBefore,
+    'debt_after': debtAfter,
+    'pts_recovered': ptsRecovered,
+    'efficiency_pct': efficiencyPct,
+  };
 }
 
 /// The 11 scalar metrics written to Firestore as PhoneSyncPayload
@@ -238,28 +238,77 @@ class PhoneSyncPayload {
     required this.schemaVersion,
   });
 
+  /// Decode the on-disk queue format without guessing missing timezones.
+  /// Older rows without a timezone must be retained for explicit recovery.
+  factory PhoneSyncPayload.fromFirestore(Map<String, dynamic> map) {
+    final timezone = map['timezone'];
+    if (timezone is! String || timezone.trim().isEmpty) {
+      throw const FormatException('Queued phone metrics have no timezone');
+    }
+    final version = (map['schemaVersion'] as num?)?.toInt() ?? 1;
+    if (version < 1 || version > 2) {
+      throw FormatException('Unsupported phone payload version: $version');
+    }
+    return PhoneSyncPayload(
+      date: map['date'] as String,
+      deviceId: map['deviceId'] as String,
+      platform: map['platform'] as String,
+      cognitiveDebt: (map['cognitiveDebt'] as num).toDouble(),
+      cognitiveLoadPct: (map['cognitiveLoadPct'] as num).toDouble(),
+      wmCapacityRemaining: (map['wmCapacityRemaining'] as num).toDouble(),
+      residueAtEOD: (map['residueAtEOD'] as num).toDouble(),
+      totalScreenTime: (map['totalScreenTime'] as num).toDouble(),
+      totalSwitches: (map['totalSwitches'] as num).toInt(),
+      totalPickups: (map['totalPickups'] as num).toInt(),
+      switchVelocityPeak: (map['switchVelocityPeak'] as num).toDouble(),
+      categoryBreakdown: CategoryBreakdown.fromMap(
+        Map<String, dynamic>.from(map['categoryBreakdown'] as Map),
+      ),
+      peakLoadHour: (map['peakLoadHour'] as num?)?.toInt() ?? 0,
+      hourlyLoad: (map['hourlyLoad'] as List)
+          .map((e) => (e as num).toDouble())
+          .toList(),
+      lastUpdated: map['lastUpdated'] as String,
+      timezone: timezone,
+      breakEvents: (map['break_events'] as List? ?? const []).map((raw) {
+        final b = Map<String, dynamic>.from(raw as Map);
+        return BreakEvent(
+          startTime: b['start_time'] as String,
+          endTime: b['end_time'] as String,
+          activityType: b['activity_type'] as String,
+          durationMinutes: (b['duration_minutes'] as num).toInt(),
+          debtBefore: (b['debt_before'] as num).toDouble(),
+          debtAfter: (b['debt_after'] as num).toDouble(),
+          ptsRecovered: (b['pts_recovered'] as num).toDouble(),
+          efficiencyPct: (b['efficiency_pct'] as num).toInt(),
+        );
+      }).toList(),
+      schemaVersion: version,
+    );
+  }
+
   Map<String, dynamic> toFirestore() => {
-        'date': date,
-        'deviceId': deviceId,
-        'agentType': 'phone',
-        'platform': platform,
-        // ENG-09: IANA timezone for hourly bucket alignment
-        'timezone': timezone,
-        'cognitiveDebt': cognitiveDebt,
-        'cognitiveLoadPct': cognitiveLoadPct,
-        'wmCapacityRemaining': wmCapacityRemaining,
-        'residueAtEOD': residueAtEOD,
-        'totalScreenTime': totalScreenTime,
-        'totalSwitches': totalSwitches,
-        'totalPickups': totalPickups,
-        'switchVelocityPeak': switchVelocityPeak,
-        'categoryBreakdown': categoryBreakdown.toMap(),
-        'peakLoadHour': peakLoadHour,
-        'hourlyLoad': hourlyLoad,
-        'lastUpdated': lastUpdated,
-        // CRITICAL-1 FIX: serialise break events so Cloud Function can compute
-        // recovery_verified_break_minutes and recovery_radar.recovery for phone.
-        'break_events': breakEvents.map((b) => b.toMap()).toList(),
-        'schemaVersion': schemaVersion,
-      };
+    'date': date,
+    'deviceId': deviceId,
+    'agentType': 'phone',
+    'platform': platform,
+    // ENG-09: IANA timezone for hourly bucket alignment
+    'timezone': timezone,
+    'cognitiveDebt': cognitiveDebt,
+    'cognitiveLoadPct': cognitiveLoadPct,
+    'wmCapacityRemaining': wmCapacityRemaining,
+    'residueAtEOD': residueAtEOD,
+    'totalScreenTime': totalScreenTime,
+    'totalSwitches': totalSwitches,
+    'totalPickups': totalPickups,
+    'switchVelocityPeak': switchVelocityPeak,
+    'categoryBreakdown': categoryBreakdown.toMap(),
+    'peakLoadHour': peakLoadHour,
+    'hourlyLoad': hourlyLoad,
+    'lastUpdated': lastUpdated,
+    // CRITICAL-1 FIX: serialise break events so Cloud Function can compute
+    // recovery_verified_break_minutes and recovery_radar.recovery for phone.
+    'break_events': breakEvents.map((b) => b.toMap()).toList(),
+    'schemaVersion': schemaVersion,
+  };
 }

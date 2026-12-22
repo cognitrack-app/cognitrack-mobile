@@ -8,16 +8,17 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../cognitive_engine/models.dart';
 
 class FirestoreClient {
-  final FirebaseFirestore _firestore;
-  final FirebaseAuth _auth;
+  final FirebaseFirestore? _firestore;
+  final FirebaseAuth? _auth;
 
-  FirestoreClient({
-    FirebaseFirestore? firestore,
-    FirebaseAuth? auth,
-  })  : _firestore = firestore ?? FirebaseFirestore.instance,
-        _auth = auth ?? FirebaseAuth.instance;
+  FirestoreClient({FirebaseFirestore? firestore, FirebaseAuth? auth})
+    : _firestore = firestore ?? FirebaseFirestore.instance,
+      _auth = auth ?? FirebaseAuth.instance;
 
-  String? get _uid => _auth.currentUser?.uid;
+  /// An intentionally disconnected client for demo mode.
+  FirestoreClient.demo() : _firestore = null, _auth = null;
+
+  String? get _uid => _auth?.currentUser?.uid;
 
   bool get isAuthenticated => _uid != null;
 
@@ -29,20 +30,20 @@ class FirestoreClient {
     final uid = _uid;
     if (uid == null) throw StateError('Not authenticated');
 
-    await _firestore
+    await _firestore!
         .collection('users')
         .doc(uid)
         .collection('sessions')
         .doc(payload.date)
         .set({
-      // MEDIUM-3 FIX: always write the root 'date' field so the session
-      // document is self-describing. Without this, when the phone is the
-      // first agent to write for a day, the document has no root 'date'
-      // field, causing computeDerivedDayMetrics() to emit date=undefined
-      // into the DerivedDayMetrics document.
-      'date': payload.date,
-      'phoneMetrics': payload.toFirestore(),
-    }, SetOptions(merge: true));
+          // MEDIUM-3 FIX: always write the root 'date' field so the session
+          // document is self-describing. Without this, when the phone is the
+          // first agent to write for a day, the document has no root 'date'
+          // field, causing computeDerivedDayMetrics() to emit date=undefined
+          // into the DerivedDayMetrics document.
+          'date': payload.date,
+          'phoneMetrics': payload.toFirestore(),
+        }, SetOptions(merge: true));
   }
 
   // ── Device registration ────────────────────────────────────────────────────
@@ -61,7 +62,7 @@ class FirestoreClient {
     final uid = _uid;
     if (uid == null) throw StateError('Not authenticated');
 
-    final docRef = _firestore
+    final docRef = _firestore!
         .collection('users')
         .doc(uid)
         .collection('devices')
@@ -94,7 +95,7 @@ class FirestoreClient {
     final uid = _uid;
     if (uid == null) return;
 
-    await _firestore
+    await _firestore!
         .collection('users')
         .doc(uid)
         .collection('devices')
@@ -109,7 +110,7 @@ class FirestoreClient {
     final uid = _uid;
     if (uid == null) return null;
 
-    final doc = await _firestore
+    final doc = await _firestore!
         .collection('users')
         .doc(uid)
         .collection('config')
@@ -126,7 +127,7 @@ class FirestoreClient {
     final uid = _uid;
     if (uid == null) return Stream.value(null);
 
-    return _firestore
+    return _firestore!
         .collection('users')
         .doc(uid)
         .collection('derived')

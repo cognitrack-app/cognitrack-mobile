@@ -64,20 +64,6 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
-        <!-- Disable default WorkManager initializer — we call WorkManager.initialize()
-             explicitly in WorkManagerScheduler to avoid conflicts.
-             From WorkManager 2.6+, initialization goes through
-             androidx.startup.InitializationProvider. -->
-        <provider
-            android:name="androidx.startup.InitializationProvider"
-            android:authorities="${applicationId}.androidx.startup"
-            tools:node="merge">
-            <meta-data
-                android:name="androidx.work.WorkManagerInitializer"
-                android:value="androidx.startup"
-                tools:node="remove" />
-        </provider>
-            
         <!-- BootReceiver is exported only for BOOT_COMPLETED — guarded by
              android:permission so no third-party app can trigger it directly. -->
         <receiver

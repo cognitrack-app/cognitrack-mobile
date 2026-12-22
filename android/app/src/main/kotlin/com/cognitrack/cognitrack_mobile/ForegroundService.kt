@@ -55,6 +55,7 @@ class ForegroundService : Service() {
         const  val ACTION_STOP              = "com.cognitrack.STOP_TRACKING"
 
         fun start(context: Context) {
+            if (BuildConfig.IS_DEMO) return
             val intent = Intent(context, ForegroundService::class.java).apply {
                 action = ACTION_START
             }
@@ -82,6 +83,10 @@ class ForegroundService : Service() {
     private var isPolling = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (BuildConfig.IS_DEMO) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 // BUG-4 FIX: stopForeground must be called before stopSelf so
