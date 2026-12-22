@@ -1,68 +1,34 @@
 package com.cognitrack.cognitrack_mobile
 
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.app.AppOpsManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 
-/**
- * BUG-3 FIX NOTICE:
- * The previous implementation registered a BroadcastReceiver for
- * "com.cognitrack.USAGE_EVENTS_READY" inside onAttachedToEngine().
- * That receiver only existed while MainActivity was running. Between
- * device reboot and the first app open, ForegroundService was broadcasting
- * to nobody and all events were permanently lost.
- *
- * The new architecture:
- *   - ForegroundService queries UsageStatsManager natively and buffers
- *     results in UsageEventBuffer (SharedPreferences-backed).
- *   - onAttachedToEngine() calls UsageEventBuffer.drain() immediately to
- *     forward any events captured before MainActivity opened.
- *   - No BroadcastReceiver is registered here — ForegroundService no longer
- *     sends the USAGE_EVENTS_READY broadcast.
- */
-
-/**
- * UsageStatsPlugin — exposes UsageStatsManager to Flutter via MethodChannel.
- *
- * Channel: com.cognitrack/usage_stats
- * Methods:
- *   - hasPermission()    → Boolean
- *   - requestPermission() → void (opens Settings)
- *   - queryEvents(startMs, endMs) → List<Map>
- */
+/** MethodChannel bridge for authenticated, permission-gated native collection. */
 class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var captureToken: String? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "com.cognitrack/usage_stats")
         channel.setMethodCallHandler(this)
 
-        // BUG-3 FIX: Drain events buffered by ForegroundService while the app
-        // was closed (e.g. after reboot, before first app open). This is safe
-        // to call on the main thread — drain() is synchronous and fast because
-        // it only reads/clears a single SharedPreferences key.
-        val buffered = UsageEventBuffer.drain(context)
-        if (buffered.isNotEmpty()) {
-            channel.invokeMethod("onUsageEvents", buffered)
-        }
+        // Ownership is established by Dart after Firebase restores authentication.
+        // Never drain the unowned legacy buffer here.
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        if (CaptureBoundary.end(captureToken)) ForegroundService.stop(context)
+        captureToken = null
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
@@ -74,18 +40,34 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
                 context.startActivity(intent)
                 result.success(null)
             }
-            "startForegroundService" -> {
-                ForegroundService.start(context)
+            "beginAccountCapture" -> {
+                val token = call.argument<String>("token")
+                val owner = call.argument<String>("ownerKey")
+                if (BuildConfig.IS_DEMO || token == null || owner == null || !hasUsagePermission()) {
+                    result.error("CAPTURE_DENIED", "Authenticated capture and permission required", null)
+                    return
+                }
+                try {
+                    CaptureBoundary.begin(owner, token, call.argument<Long>("startedAtMs") ?: System.currentTimeMillis())
+                    ForegroundService.start(context)
+                    captureToken = token
+                    result.success(null)
+                } catch (e: Exception) {
+                    if (CaptureBoundary.end(token)) ForegroundService.stop(context)
+                    result.error("CAPTURE_START", e.message, null)
+                }
+            }
+            "endAccountCapture" -> {
+                if (CaptureBoundary.end(call.argument<String>("token"))) ForegroundService.stop(context)
                 result.success(null)
             }
-            "queryEvents" -> {
-                val startMs = call.argument<Long>("startMs") ?: 0L
-                val endMs = call.argument<Long>("endMs") ?: System.currentTimeMillis()
-                CoroutineScope(Dispatchers.IO).launch {
-                    val events = queryUsageEvents(startMs, endMs)
-                    withContext(Dispatchers.Main) {
-                        result.success(events)
-                    }
+            "drainAccountEvents" -> {
+                val grant = CaptureBoundary.current(call.argument<String>("token"))
+                if (grant == null) {
+                    result.error("CAPTURE_DENIED", "Capture session changed", null)
+                } else {
+                    try { result.success(OwnedUsageBuffer.drain(context, grant)) }
+                    catch (e: Exception) { result.error("CAPTURE_DRAIN", e.message, null) }
                 }
             }
             else -> result.notImplemented()
@@ -106,56 +88,4 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
         }
     }
 
-    /**
-     * Query UsageEvents for the given time range and return a list of maps:
-     * [{ packageName, timestamp, eventType, durationMs }]
-     *
-     * We convert MOVE_TO_FOREGROUND (1) → "switch" and
-     * MOVE_TO_BACKGROUND (2) → "idle".
-     * Pickup detection is handled by ScreenStateReceiver separately.
-     */
-    private fun queryUsageEvents(startMs: Long, endMs: Long): List<Map<String, Any>> {
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val events = usm.queryEvents(startMs, endMs)
-        val result = mutableListOf<Map<String, Any>>()
-        val event = UsageEvents.Event()
-
-        // Track last foreground time per package for duration calculation
-        val lastForegroundTs = mutableMapOf<String, Long>()
-
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val pkg = event.packageName ?: continue
-            // Skip launchers and CogniTrack itself — use shared ExcludedPackages
-            if (ExcludedPackages.isExcluded(pkg, context.packageName)) continue
-
-            when (event.eventType) {
-                UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                    lastForegroundTs[pkg] = event.timeStamp
-                    result.add(
-                        mapOf(
-                            "packageName" to pkg,
-                            "timestamp" to event.timeStamp,
-                            "eventType" to "switch",
-                            "durationMs" to 0
-                        )
-                    )
-                }
-                UsageEvents.Event.MOVE_TO_BACKGROUND -> {
-                    val foregroundTs = lastForegroundTs[pkg] ?: event.timeStamp
-                    val duration = event.timeStamp - foregroundTs
-                    result.add(
-                        mapOf(
-                            "packageName" to pkg,
-                            "timestamp" to event.timeStamp,
-                            "eventType" to "idle",
-                            "durationMs" to duration
-                        )
-                    )
-                    lastForegroundTs.remove(pkg)
-                }
-            }
-        }
-        return result
-    }
 }

@@ -1,0 +1,24 @@
+package com.cognitrack.cognitrack_mobile
+
+/** A process-local authenticated capture grant. Never restored after reboot. */
+object CaptureBoundary {
+    data class Grant(val ownerKey: String, val token: String, val sinceMs: Long)
+    @Volatile private var active: Grant? = null
+    fun current(): Grant? = active
+    fun current(token: String?): Grant? = active?.takeIf { it.token == token }
+    fun isCurrent(grant: Grant): Boolean = active === grant
+
+    @Synchronized fun begin(ownerKey: String, token: String, sinceMs: Long): Grant {
+        require(ownerKey.matches(Regex("[0-9a-f]{64}")))
+        require(token.matches(Regex("[0-9a-f-]{36}")))
+        val existing = active
+        if (existing?.token == token && existing.ownerKey == ownerKey) return existing
+        return Grant(ownerKey, token, maxOf(sinceMs, System.currentTimeMillis())).also { active = it }
+    }
+
+    @Synchronized fun end(token: String?): Boolean {
+        if (token == null || active?.token != token) return false
+        active = null
+        return true
+    }
+}
