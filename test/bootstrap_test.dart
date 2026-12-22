@@ -30,7 +30,7 @@ void main() {
   test(
     'demo boots with seeded isolated storage without Firebase initialization',
     () async {
-      final app = await prepareApplication(AppMode.demo);
+      final app = await prepareDemoApplication();
       expect(app, isA<CogniTrackApp>());
       expect(app.isDemo, isTrue);
       expect(app.hasSeenOnboarding, isFalse);
@@ -82,13 +82,10 @@ void main() {
   test('missing usage stats plugin reports unavailable', () async {
     expect(await UsageStatsCollector().hasPermission(), isFalse);
   });
-  test(
-    'Android flavor mismatch is rejected and live keeps original database',
-    () {
-      expect(() => validateAppFlavor(AppMode.live, 'demo'), throwsStateError);
-      expect(() => validateAppFlavor(AppMode.demo, 'live'), throwsStateError);
-      expect(AppMode.live.databaseName, 'cognitrack.db');
-      expect(AppMode.demo.databaseName, isNot(AppMode.live.databaseName));
-    },
-  );
+  test('Android flavor mismatch is rejected and live requires ownership', () {
+    expect(() => validateAppFlavor(AppMode.live, 'demo'), throwsStateError);
+    expect(() => validateAppFlavor(AppMode.demo, 'live'), throwsStateError);
+    expect(() => AppMode.live.databaseName, throwsStateError);
+    expect(AppMode.demo.databaseName, 'cognitrack_demo.db');
+  });
 }
