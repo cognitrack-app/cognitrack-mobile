@@ -8,7 +8,9 @@ import '../../platform/android/usage_stats_collector.dart';
 
 class PermissionsProvider extends ChangeNotifier with WidgetsBindingObserver {
   final bool isDemo;
-  PermissionsProvider({this.isDemo = false});
+  final Future<void> Function(bool)? onPermissionChanged;
+  PermissionsProvider({this.isDemo = false, this.onPermissionChanged});
+  bool _disposed = false;
 
   bool _hasPermission = false;
   bool _isChecked = false;
@@ -42,7 +44,8 @@ class PermissionsProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> check({bool skipServiceStart = false}) async {
+  Future<void> check() async {
+    if (_disposed) return;
     if (isDemo || io.Platform.isIOS) {
       _hasPermission = true;
       _isChecked = true;
@@ -58,24 +61,26 @@ class PermissionsProvider extends ChangeNotifier with WidgetsBindingObserver {
     _hasPermission = await collector.hasPermission();
     _isChecked = true;
 
-    // MISS-02 FIX: main.dart calls startForegroundService() before runApp().
-    // check() previously always called it again unconditionally, resulting in
-    // two back-to-back service start intents on every cold launch for users
-    // who already have permission. Two starts can cause duplicate event batches
-    // in the first polling cycle. skipServiceStart: true lets main.dart signal
-    // that the service is already running so we skip the redundant start.
-    if (_hasPermission && !skipServiceStart) {
-      await collector.startForegroundService();
-    }
+    if (_disposed) return;
+    // Only the owning account session can start or stop native capture.
+    await onPermissionChanged?.call(_hasPermission);
+    if (_disposed) return;
     notifyListeners();
   }
 
   Future<void> requestPermission() async {
-    if (isDemo || !io.Platform.isAndroid) return;
+    if (_disposed || isDemo || !io.Platform.isAndroid) return;
     final collector = UsageStatsCollector();
     // Opens Android Settings — user may take 5-30s to find and toggle the
     // permission. Re-check is handled by didChangeAppLifecycleState.resumed
     // instead of a 500ms timer (which always fires before the user returns).
     await collector.requestPermission();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    stopListening();
+    super.dispose();
   }
 }

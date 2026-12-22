@@ -31,6 +31,13 @@ class BreakQualityEntry {
 // ────────────────────────────────────────────────────────────────────────────
 
 class RecoveryProvider extends ChangeNotifier {
+  bool _disposed = false;
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   final SQLiteStore _store;
 
   DailyMetricsRow? today;
@@ -48,7 +55,7 @@ class RecoveryProvider extends ChangeNotifier {
     final firstLoad = today == null;
     if (firstLoad) {
       loading = true;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       await Future.delayed(const Duration(milliseconds: 300));
     }
     error = null;
@@ -66,8 +73,11 @@ class RecoveryProvider extends ChangeNotifier {
       // is derived from real detected breaks, not hardcoded values.
       final allEvents = await _store.getEventsForDate(todayDate);
       todayBreaks = allEvents
-          .where((e) =>
-              e.eventType == EventType.break_ || e.eventType == EventType.idle)
+          .where(
+            (e) =>
+                e.eventType == EventType.break_ ||
+                e.eventType == EventType.idle,
+          )
           .toList();
     } catch (e, st) {
       debugPrint('[RecoveryProvider] load error: $e\n$st');
@@ -75,7 +85,7 @@ class RecoveryProvider extends ChangeNotifier {
     }
 
     loading = false;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   // ── Radar pentagon values [0.0–1.0] ───────────────────────────────────────
@@ -100,8 +110,12 @@ class RecoveryProvider extends ChangeNotifier {
   Duration get timeToReset {
     final now = DateTime.now();
     final peakHour = today?.peakLoadHour ?? 15;
-    var resetDt = DateTime(now.year, now.month, now.day, peakHour)
-        .add(const Duration(hours: 8));
+    var resetDt = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      peakHour,
+    ).add(const Duration(hours: 8));
     if (resetDt.isBefore(now)) {
       resetDt = resetDt.add(const Duration(days: 1));
     }
@@ -114,13 +128,12 @@ class RecoveryProvider extends ChangeNotifier {
       last7Days.map((d) => d.cognitiveLoadPct).toList();
 
   List<String> get efficiencyLog7DayLabels => last7Days.map((d) {
-        try {
-          return DateFormat('MMM d')
-              .format(DateFormat('yyyy-MM-dd').parse(d.date));
-        } catch (_) {
-          return '';
-        }
-      }).toList();
+    try {
+      return DateFormat('MMM d').format(DateFormat('yyyy-MM-dd').parse(d.date));
+    } catch (_) {
+      return '';
+    }
+  }).toList();
 
   // ── Cognitive debt arc — hourly breakdown ──────────────────────────────
 
@@ -191,17 +204,19 @@ class RecoveryProvider extends ChangeNotifier {
       final breakType = event.durationMs >= 20 * 60 * 1000
           ? 'Extended Break'
           : event.eventType == EventType.idle
-              ? 'Idle Window'
-              : 'Neural Breathwork';
+          ? 'Idle Window'
+          : 'Neural Breathwork';
 
-      entries.add(BreakQualityEntry(
-        time: timeLabel,
-        breakType: breakType,
-        recoveryDeltaPts: delta,
-        beforePct: before,
-        afterPct: after,
-        effectivePct: eff,
-      ));
+      entries.add(
+        BreakQualityEntry(
+          time: timeLabel,
+          breakType: breakType,
+          recoveryDeltaPts: delta,
+          beforePct: before,
+          afterPct: after,
+          effectivePct: eff,
+        ),
+      );
 
       // Cap at 5 entries to keep the UI readable.
       if (entries.length >= 5) break;

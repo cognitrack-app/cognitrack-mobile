@@ -22,6 +22,9 @@ class CogniTrackApp extends StatefulWidget {
   // false → live flavor: real Google Sign-In, full Firestore sync.
   final bool isDemo;
   final VoidCallback? onShutdown;
+  final AuthProvider? authProvider;
+  final bool Function()? sessionMatchesAuth;
+  final Future<void> Function(bool)? onPermissionChanged;
 
   const CogniTrackApp({
     super.key,
@@ -29,6 +32,9 @@ class CogniTrackApp extends StatefulWidget {
     required this.syncEngine,
     required this.hasSeenOnboarding,
     this.onShutdown,
+    this.authProvider,
+    this.sessionMatchesAuth,
+    this.onPermissionChanged,
     this.isDemo = false, // safe default — legacy main.dart passes nothing
   });
 
@@ -45,20 +51,26 @@ class _CogniTrackAppState extends State<CogniTrackApp> {
   late final router = buildRouter(
     authProvider: _authProvider,
     permissionsProvider: _permissionsProvider,
+    sessionMatchesAuth: widget.sessionMatchesAuth,
   );
 
   @override
   void initState() {
     super.initState();
-    _authProvider = AuthProvider(
-      hasSeenOnboarding: widget.hasSeenOnboarding,
-      isDemo: widget.isDemo,
-    );
-    // MISS-02 FIX: main.dart calls startForegroundService() before runApp().
-    // Pass skipServiceStart: true so check() does not start the service again
-    // and cause duplicate event batches in the first polling cycle.
-    _permissionsProvider = PermissionsProvider(isDemo: widget.isDemo)
-      ..check(skipServiceStart: true);
+    _authProvider =
+        widget.authProvider ??
+        AuthProvider(
+          hasSeenOnboarding: widget.hasSeenOnboarding,
+          isDemo: widget.isDemo,
+        );
+    // Native capture starts only through the authenticated account callback.
+    _permissionsProvider =
+        PermissionsProvider(
+            isDemo: widget.isDemo,
+            onPermissionChanged: widget.onPermissionChanged,
+          )
+          ..check()
+          ..startListening();
     _dashboardProvider = DashboardProvider(
       store: widget.sqliteStore,
       sync: widget.syncEngine,
@@ -74,7 +86,7 @@ class _CogniTrackAppState extends State<CogniTrackApp> {
     widget.syncEngine.stop();
     widget.onShutdown?.call();
     router.dispose();
-    _authProvider.dispose();
+    if (widget.authProvider == null) _authProvider.dispose();
     _permissionsProvider.dispose();
     _dashboardProvider.dispose();
     _analyticsProvider.dispose();

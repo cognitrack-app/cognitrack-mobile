@@ -20,6 +20,7 @@ import '../ui/screens/splash_screen.dart';
 GoRouter buildRouter({
   required AuthProvider authProvider,
   required PermissionsProvider permissionsProvider,
+  bool Function()? sessionMatchesAuth,
 }) {
   return GoRouter(
     initialLocation: '/splash',
@@ -29,7 +30,11 @@ GoRouter buildRouter({
       final perms = permissionsProvider;
       final loc = state.matchedLocation;
 
-      if (!auth.isChecked) return '/splash';
+      if (!auth.isChecked ||
+          auth.isSigningOut ||
+          (sessionMatchesAuth != null && !sessionMatchesAuth())) {
+        return '/splash';
+      }
       if (!auth.isAuthenticated) {
         if (loc == '/onboarding' ||
             loc == '/auth/sign-in' ||
@@ -48,6 +53,9 @@ GoRouter buildRouter({
         return '/permission';
       }
 
+      if (loc == '/permission' && perms.isChecked && perms.hasPermission) {
+        return '/dashboard';
+      }
       if (loc == '/splash' || loc.startsWith('/auth')) {
         return '/dashboard';
       }
@@ -55,10 +63,7 @@ GoRouter buildRouter({
       return null;
     },
     routes: [
-      GoRoute(
-        path: '/splash',
-        builder: (_, __) => const SplashScreen(),
-      ),
+      GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
       GoRoute(
         path: '/onboarding',
         builder: (_, __) => const OnboardingScreen(),
@@ -67,14 +72,8 @@ GoRouter buildRouter({
         path: '/permission',
         builder: (_, __) => const PermissionScreen(),
       ),
-      GoRoute(
-        path: '/auth/sign-in',
-        builder: (_, __) => const SignInScreen(),
-      ),
-      GoRoute(
-        path: '/auth/sign-up',
-        builder: (_, __) => const SignUpScreen(),
-      ),
+      GoRoute(path: '/auth/sign-in', builder: (_, __) => const SignInScreen()),
+      GoRoute(path: '/auth/sign-up', builder: (_, __) => const SignUpScreen()),
       ShellRoute(
         builder: (_, __, child) => AppShell(child: child),
         routes: [

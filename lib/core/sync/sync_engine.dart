@@ -17,20 +17,18 @@ import 'dart:convert';
 import 'dart:io' as io;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:intl/intl.dart';
-import 'package:uuid/uuid.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../account/account_session.dart';
 
 import '../cognitive_engine/cognitive_engine.dart';
 import '../cognitive_engine/models.dart';
 import '../cognitive_engine/break_extractor.dart'; // CRITICAL-1 FIX
 import '../cognitive_engine/constants.dart'; // schema version
 import '../database/sqlite_store.dart';
-import '../device_id.dart';
 import 'firestore_client.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import '../../platform/android/screen_on_receiver.dart';
 
 /// Sync health metrics for observability
 class SyncHealthMetrics {
@@ -87,9 +85,8 @@ class SyncEngine with WidgetsBindingObserver {
   final SQLiteStore _store;
   final FirestoreClient _client;
   final Connectivity _connectivity;
-  // BUG-05 / BUG-16: inject singleton — not constructed per-sync
-  final ScreenOnReceiver _screenOnReceiver;
   final Future<String> Function()? _resolveDeviceId;
+  final Future<void> Function()? _beforeSync;
 
   Timer? _periodicTimer;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
@@ -133,14 +130,14 @@ class SyncEngine with WidgetsBindingObserver {
     required SQLiteStore store,
     required FirestoreClient client,
     Connectivity? connectivity,
-    ScreenOnReceiver? screenOnReceiver,
     Future<String> Function()? resolveDeviceId,
+    Future<void> Function()? beforeSync,
     bool isDemo = false,
   }) : _store = store,
        _client = client,
        _connectivity = connectivity ?? Connectivity(),
-       _screenOnReceiver = screenOnReceiver ?? ScreenOnReceiver(),
        _resolveDeviceId = resolveDeviceId,
+       _beforeSync = beforeSync,
        _isDemo = isDemo;
 
   /// Stream of sync health metrics for observability / debugging UI
@@ -179,12 +176,13 @@ class SyncEngine with WidgetsBindingObserver {
   }
 
   void _emitMetrics() {
+    if (_stopped) return;
     getMetrics()
         .then((metrics) {
           if (!_metricsController.isClosed) _metricsController.add(metrics);
         })
         .catchError((Object e) {
-          debugPrint('[SyncEngine] Failed to emit metrics: $e');
+          if (!_stopped) debugPrint('[SyncEngine] Failed to emit metrics: $e');
         });
   }
 
@@ -310,29 +308,17 @@ class SyncEngine with WidgetsBindingObserver {
     }
     _totalSyncsToday++;
 
-    // DAY ROLLOVER FIX: Reset pickup counter at midnight regardless of sync success.
-    // The Kotlin BroadcastReceiver increments pickups continuously; if the device
-    // is offline at midnight, the counter would never reset, causing next day's
-    // pickups to be counted under the previous day. Check and reset here before
-    // building the payload so the correct daily count is used.
-    if (io.Platform.isAndroid &&
-        _lastSyncDate != null &&
-        _lastSyncDate != today) {
-      debugPrint(
-        '[SyncEngine] Day rollover detected: $_lastSyncDate → $today, resetting pickup counter',
-      );
-      await _screenOnReceiver.resetCounter().catchError(
-        (Object e) => debugPrint('[SyncEngine] resetCounter failed: $e'),
-      );
-    }
     _lastSyncDate = today;
 
     try {
+      await _beforeSync?.call();
       final events = await _store.getEventsForDate(today);
       if (events.isNotEmpty) {
         final payload = await _buildPayload(today, events);
         // Never overwrite existing cloud data with a fresh-install zero row.
-        if (payload.totalSwitches != 0 || payload.totalScreenTime >= 0.001) {
+        if (payload.totalSwitches != 0 ||
+            payload.totalPickups != 0 ||
+            payload.totalScreenTime >= 0.001) {
           await _store.persistMetricsAndQueue(
             _payloadToMetricsRow(payload),
             jsonEncode(payload.toFirestore()),
@@ -364,10 +350,9 @@ class SyncEngine with WidgetsBindingObserver {
     final totalSwitches = events
         .where((e) => e.eventType == EventType.switch_)
         .length;
-    // BUG-05: reuse injected singleton — no new channel handle per sync
-    final totalPickups = io.Platform.isAndroid
-        ? await _screenOnReceiver.getTodayPickupCount()
-        : events.where((event) => event.eventType == EventType.pickup).length;
+    final totalPickups = events
+        .where((event) => event.eventType == EventType.pickup)
+        .length;
 
     // Switch velocity peak (busiest 5-min window)
     final switchEvents = events
@@ -495,7 +480,18 @@ class SyncEngine with WidgetsBindingObserver {
         if (payload.date != row.date) {
           throw const FormatException('Queue date does not match payload date');
         }
+        // A queue physically belongs to one installation as well as one UID.
+        if (_store.account != null) {
+          _store.account!.requireCurrent();
+          if (payload.deviceId != _store.account!.deviceId) {
+            throw const FormatException(
+              'Queue installation does not match owner',
+            );
+          }
+        }
+        if (_stopped || !_client.isAuthenticated) break;
         await _client.writePhoneMetrics(payload);
+        if (_stopped || !_client.isAuthenticated) break;
         await _store.acknowledgePendingSync(row);
         _lastSyncAt = DateTime.now();
         _lastError = null;
@@ -509,6 +505,7 @@ class SyncEngine with WidgetsBindingObserver {
       } catch (e, st) {
         _lastError = e.toString();
         debugPrint('[SyncEngine] pending retry failed: $e\n$st');
+        if (_stopped || !_client.isAuthenticated) break;
         await _store.updatePendingSyncRetry(row.date, row.retryCount + 1);
       }
     }
@@ -545,68 +542,9 @@ class SyncEngine with WidgetsBindingObserver {
 
   String _todayDate() => DateFormat('yyyy-MM-dd').format(DateTime.now());
 
-  String? _cachedDeviceId;
-
-  // Secure storage for iOS fallback device ID (survives app reinstall, backup/restore)
-  static const _secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    // ENG-15: App Group for cross-extension data sharing (iOS DeviceActivityMonitorExtension)
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock_this_device,
-      groupId: 'group.cognitrack',
-    ),
-  );
-  static const _fallbackKey = 'cognitrack_fallback_device_uuid';
-  // App Group identifier for cross-extension data sharing (iOS)
-  // Must match the App Group configured in Xcode (e.g., "group.cognitrack")
-  static const _fallbackKeyAppGroup =
-      'cognitrack_fallback_device_uuid_appgroup';
-
-  Future<String> _getDeviceId() async {
-    if (_cachedDeviceId != null) return _cachedDeviceId!;
-    final info = DeviceInfoPlugin();
-    String rawId;
-    if (io.Platform.isAndroid) {
-      final android = await info.androidInfo;
-      rawId = android.id; // Android Settings.Secure.ANDROID_ID
-    } else {
-      final ios = await info.iosInfo;
-      // BUG-03: identifierForVendor is null after factory reset / MDM.
-      // Fall back to a persistent random UUID stored in Keychain so every
-      // device gets a unique ID rather than all colliding on the same
-      // SHA-256('unknown-ios'). Keychain survives app reinstall and backup/restore.
-      final idfv = ios.identifierForVendor;
-      if (idfv != null && idfv.isNotEmpty) {
-        rawId = idfv;
-      } else {
-        // Try App Group first (shared with DeviceActivityMonitorExtension)
-        var stored = await _secureStorage.read(
-          key: _fallbackKeyAppGroup,
-          aOptions: const AndroidOptions(encryptedSharedPreferences: true),
-          iOptions: const IOSOptions(
-            accessibility: KeychainAccessibility.first_unlock_this_device,
-          ),
-        );
-        stored ??= await _secureStorage.read(key: _fallbackKey);
-        if (stored == null) {
-          stored = const Uuid().v4();
-          // Write to both App Group (for extension access) and main Keychain
-          await _secureStorage.write(
-            key: _fallbackKeyAppGroup,
-            value: stored,
-            aOptions: const AndroidOptions(encryptedSharedPreferences: true),
-            iOptions: const IOSOptions(
-              accessibility: KeychainAccessibility.first_unlock_this_device,
-            ),
-          );
-          await _secureStorage.write(key: _fallbackKey, value: stored);
-        }
-        rawId = stored;
-      }
-    }
-    _cachedDeviceId = computeDeviceId(rawId);
-    return _cachedDeviceId!;
-  }
+  Future<String> _getDeviceId() async =>
+      _store.account?.deviceId ??
+      await loadInstallationDeviceId(await SharedPreferences.getInstance());
 
   /// ENG-09: Get IANA timezone from the device.
   /// Uses Intl API (available on both Android and iOS via Dart).
