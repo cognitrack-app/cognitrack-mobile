@@ -9,6 +9,13 @@ import 'package:intl/intl.dart';
 import '../database/sqlite_store.dart';
 
 class AnalyticsProvider extends ChangeNotifier {
+  bool _disposed = false;
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   final SQLiteStore _store;
 
   List<DailyMetricsRow> last7Days = [];
@@ -26,7 +33,7 @@ class AnalyticsProvider extends ChangeNotifier {
     final firstLoad = last7Days.isEmpty;
     if (firstLoad) {
       loading = true;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       await Future.delayed(const Duration(milliseconds: 300));
     }
     error = null;
@@ -42,7 +49,7 @@ class AnalyticsProvider extends ChangeNotifier {
     }
 
     loading = false;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   // ── Today's hourly bars (24 values) ────────────────────────────────
@@ -130,8 +137,10 @@ class AnalyticsProvider extends ChangeNotifier {
           .sublist(from < bars.length ? from : bars.length - 1, safeMid)
           .where((v) => v > 0)
           .toList();
-      final postSlice =
-          bars.sublist(safeMid, safeEnd).where((v) => v > 0).toList();
+      final postSlice = bars
+          .sublist(safeMid, safeEnd)
+          .where((v) => v > 0)
+          .toList();
 
       final preLoad = preSlice.isEmpty
           ? 50.0

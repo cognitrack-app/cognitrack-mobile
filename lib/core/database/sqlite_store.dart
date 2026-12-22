@@ -2,6 +2,7 @@
 /// Mirrors the desktop's sqliteStore.ts schema exactly.
 library;
 
+import '../account/account_session.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show VoidCallback;
@@ -117,7 +118,7 @@ class DailyMetricsRow {
 }
 
 class PendingSyncRow {
-  final String date; // Primary key - one row per day (not account-scoped)
+  final String date; // Primary key - one row per day within this database
   final String payload; // JSON PhoneSyncPayload
   final int retryCount;
   final int
@@ -160,12 +161,21 @@ class PendingSyncRow {
 ///   pending_sync     — offline sync queue with date PK, exponential backoff, max 20 retries, no deletion on exhaustion
 class SQLiteStore {
   final String _dbName;
+  final AccountSession? account;
   static const _dbVersion = 1;
 
   Database? _db;
   Future<Database>? _opening;
 
-  SQLiteStore({String dbName = 'cognitrack.db'}) : _dbName = dbName;
+  SQLiteStore({String dbName = 'cognitrack.db'})
+    : _dbName = dbName,
+      account = null;
+
+  SQLiteStore.signedOut() : _dbName = inMemoryDatabasePath, account = null;
+
+  SQLiteStore.forAccount(AccountSession owner)
+    : _dbName = owner.databaseName,
+      account = owner;
 
   VoidCallback? onEventInserted;
 
@@ -174,6 +184,7 @@ class SQLiteStore {
   /// PRAGMA journal_mode=WAL on an already-locked DB, causing the SQLite
   /// "Queries can be performed using query or rawQuery methods only" crash.
   Future<Database> get _database async {
+    account?.requireCurrent();
     if (_db != null) return _db!;
     _opening ??= _open()
         .then((db) {
@@ -181,14 +192,20 @@ class SQLiteStore {
           return db;
         })
         .whenComplete(() => _opening = null);
-    return _opening!;
+    final db = await _opening!;
+    account?.requireCurrent();
+    return db;
   }
 
   Future<Database> _open() async {
-    final dbPath = join(await getDatabasesPath(), _dbName);
+    final dbPath = _dbName == inMemoryDatabasePath
+        ? inMemoryDatabasePath
+        : join(await getDatabasesPath(), _dbName);
     return openDatabase(
       dbPath,
       version: _dbVersion,
+      // Account switches may reopen the same owner while an older handle closes.
+      singleInstance: account == null && _dbName != inMemoryDatabasePath,
       onCreate: _onCreate,
       // onConfigure fires BEFORE onCreate/onUpgrade and outside any transaction,
       // which is the ONLY safe place to run PRAGMA statements in sqflite.

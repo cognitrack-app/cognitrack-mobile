@@ -17,33 +17,10 @@ import kotlinx.coroutines.*
 
 
 /**
- * ForegroundService — persistent background service for CogniTrack tracking.
- *
- * Architecture: NO FlutterEngine runs inside this service. Running a full
- * Dart VM here caused four confirmed bugs:
- *   BUG-1: MissingPluginException — UsageStatsPlugin/ScreenStateReceiver are
- *           only registered on MainActivity's engine, not a service engine.
- *           The service isolate crashes on the first MethodChannel call.
- *   BUG-2: Dual concurrent SQLite write connections from two Dart isolates
- *           (service + MainActivity) without WAL coordination → data corruption.
- *   BUG-3: The USAGE_EVENTS_READY broadcast handler only exists inside
- *           UsageStatsPlugin.onAttachedToEngine() (MainActivity context).
- *           Between reboot and first app open, all usage events were lost.
- *   BUG-4: FlutterEngine cold-start (2–5 s) + Firebase init + SQLiteStore
- *           routinely exceeded the specialUse 10-second startForeground()
- *           deadline → Android force-stopped the service.
- *
- * Fix: The service queries UsageStatsManager natively (Kotlin) and buffers
- * the collected events as JSON in SharedPreferences under the key
- * "pending_usage_events". When MainActivity starts and UsageStatsPlugin
- * attaches, it calls UsageEventBuffer.drain() to retrieve and clear the
- * buffered events, then forwards them to Dart via the existing channel.
- *
- * This approach:
- *   - calls startForeground() synchronously in onStartCommand() — no timeout
- *   - has zero concurrent SQLite connections
- *   - loses zero events between reboot and app open
- *   - has no MethodChannel calls from a backgrounded process
+ * Queries UsageStatsManager in Kotlin under an active account grant.
+ * No Flutter engine or SQLite handle belongs to the service. Events are held
+ * in OwnedUsageBuffer until the owning Dart session drains them.
+ * A process restart requires authentication to be restored before capture.
  */
 class ForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -55,7 +32,7 @@ class ForegroundService : Service() {
         const  val ACTION_STOP              = "com.cognitrack.STOP_TRACKING"
 
         fun start(context: Context) {
-            if (BuildConfig.IS_DEMO) return
+            if (BuildConfig.IS_DEMO || CaptureBoundary.current() == null) return
             val intent = Intent(context, ForegroundService::class.java).apply {
                 action = ACTION_START
             }
@@ -63,10 +40,7 @@ class ForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, ForegroundService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            context.stopService(Intent(context, ForegroundService::class.java))
         }
     }
 
@@ -80,79 +54,55 @@ class ForegroundService : Service() {
         // of which code path reaches it first.
     }
 
-    private var isPolling = false
+    private var polling: Job? = null
+    private var pollingGrant: CaptureBoundary.Grant? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (BuildConfig.IS_DEMO) {
+        val grant = CaptureBoundary.current()
+        if (BuildConfig.IS_DEMO || grant == null || intent?.action == ACTION_STOP) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        when (intent?.action) {
-            ACTION_STOP -> {
-                // BUG-4 FIX: stopForeground must be called before stopSelf so
-                // the persistent notification is cleared immediately.
-                isPolling = false
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            else -> {
-                // BUG-4 FIX: startForeground() is the FIRST thing called in
-                // onStartCommand(), synchronously, before any I/O or coroutine
-                // launch. The 10-second deadline is met on every device because
-                // no heavy initialization precedes this call.
-                // Android 14+ requires foreground service type for dataSync.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                } else {
-                    startForeground(NOTIFICATION_ID, buildNotification())
-                }
-                if (!isPolling) {
-                    isPolling = true
-                    startPollingLoop()
-                }
-            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
         }
-        return START_STICKY
+        if (pollingGrant !== grant || polling?.isActive != true) {
+            polling?.cancel()
+            pollingGrant = grant
+            startPollingLoop(grant)
+        }
+        // No authenticated grant survives process death or reboot.
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        isPolling = false
+        polling?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     // ── Native usage polling ──────────────────────────────────────────────────
 
-    /**
-     * BUG-1 / BUG-2 / BUG-3 FIX:
-     * Poll UsageStatsManager every 60 seconds entirely in Kotlin.
-     * Results are written to SharedPreferences via UsageEventBuffer so they
-     * are available to UsageStatsPlugin when MainActivity eventually opens,
-     * even if the app was never opened after reboot.
-     *
-     * No MethodChannel, no FlutterEngine, no Dart isolate, no SQLite.
-     */
     /** Poll interval in milliseconds. Default 30s; can be configured via SharedPreferences. */
     private val pollIntervalMs: Long by lazy {
         val prefs = applicationContext.getSharedPreferences("cognitrack_service_config", Context.MODE_PRIVATE)
         prefs.getLong("poll_interval_ms", 30_000L) // Default 30 seconds
     }
 
-    private fun startPollingLoop() {
-        var lastQueriedEndMs = System.currentTimeMillis() - pollIntervalMs
-        serviceScope.launch {
-            while (isActive && isPolling) {
-                val endMs   = System.currentTimeMillis()
-                val startMs = lastQueriedEndMs
-                lastQueriedEndMs = endMs
-
-                val events = queryUsageEventsNative(startMs, endMs)
-                if (events.isNotEmpty()) {
-                    // Buffer into SharedPreferences for MainActivity to drain
-                    UsageEventBuffer.append(applicationContext, events)
+    private fun startPollingLoop(grant: CaptureBoundary.Grant) {
+        var lastQueriedEndMs = grant.sinceMs
+        polling = serviceScope.launch {
+            while (isActive && CaptureBoundary.isCurrent(grant)) {
+                val endMs = System.currentTimeMillis()
+                if (endMs > lastQueriedEndMs) {
+                    val events = queryUsageEventsNative(lastQueriedEndMs, endMs)
+                    OwnedUsageBuffer.append(applicationContext, grant, events)
+                    lastQueriedEndMs = endMs
                 }
                 delay(pollIntervalMs)
             }
@@ -162,8 +112,7 @@ class ForegroundService : Service() {
     /**
      * Query UsageStatsManager natively and return the raw event list.
      * Only MOVE_TO_FOREGROUND / MOVE_TO_BACKGROUND events are collected.
-     * Launcher and system packages are filtered out — same logic as
-     * UsageStatsPlugin.queryUsageEvents() so data is consistent.
+     * Launcher and system packages are filtered out.
      */
     private fun queryUsageEventsNative(
         startMs: Long,

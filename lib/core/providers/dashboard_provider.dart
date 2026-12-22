@@ -11,6 +11,13 @@ import '../database/sqlite_store.dart';
 import '../sync/sync_engine.dart';
 
 class DashboardProvider extends ChangeNotifier {
+  bool _disposed = false;
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
   final SQLiteStore _store;
   final SyncEngine _sync;
 
@@ -22,8 +29,8 @@ class DashboardProvider extends ChangeNotifier {
   String? error;
 
   DashboardProvider({required SQLiteStore store, required SyncEngine sync})
-      : _store = store,
-        _sync = sync {
+    : _store = store,
+      _sync = sync {
     load();
   }
 
@@ -36,15 +43,16 @@ class DashboardProvider extends ChangeNotifier {
     final firstLoad = today == null && weekHistory.isEmpty;
     if (firstLoad) {
       loading = true;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       await Future.delayed(const Duration(milliseconds: 300));
     }
     error = null;
 
     try {
       final todayDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
-      final yesterdayDate = DateFormat('yyyy-MM-dd')
-          .format(DateTime.now().subtract(const Duration(days: 1)));
+      final yesterdayDate = DateFormat(
+        'yyyy-MM-dd',
+      ).format(DateTime.now().subtract(const Duration(days: 1)));
 
       today = await _store.getDailyMetrics(todayDate);
       yesterday = await _store.getDailyMetrics(yesterdayDate);
@@ -62,7 +70,7 @@ class DashboardProvider extends ChangeNotifier {
     }
 
     loading = false;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> refresh() async => load();
@@ -182,8 +190,10 @@ class DashboardProvider extends ChangeNotifier {
   String get focusBlocksDeltaLabel {
     if (twoWeeks.length < 14) return '';
     final recent = twoWeeks.sublist(twoWeeks.length - 7);
-    final older =
-        twoWeeks.sublist(max(0, twoWeeks.length - 14), twoWeeks.length - 7);
+    final older = twoWeeks.sublist(
+      max(0, twoWeeks.length - 14),
+      twoWeeks.length - 7,
+    );
     if (older.isEmpty) return '';
     double sumRecent = 0, sumOlder = 0;
     for (final d in recent) {
@@ -232,12 +242,14 @@ class DashboardProvider extends ChangeNotifier {
 
   String get recoveryDeltaLabel {
     if (twoWeeks.length < 14) return 'STABLE VS PREV.';
-    final thisWeekWm = twoWeeks
+    final thisWeekWm =
+        twoWeeks
             .sublist(twoWeeks.length - 7)
             .map((d) => d.wmCapacityRemaining)
             .reduce((a, b) => a + b) /
         7;
-    final lastWeekWm = twoWeeks
+    final lastWeekWm =
+        twoWeeks
             .sublist(twoWeeks.length - 14, twoWeeks.length - 7)
             .map((d) => d.wmCapacityRemaining)
             .reduce((a, b) => a + b) /
@@ -305,7 +317,8 @@ class DashboardProvider extends ChangeNotifier {
 
   bool get isPickupsAboveAvg {
     if (weekHistory.length < 2) return false;
-    final avg = weekHistory.map((d) => d.totalPickups).reduce((a, b) => a + b) /
+    final avg =
+        weekHistory.map((d) => d.totalPickups).reduce((a, b) => a + b) /
         weekHistory.length;
     return totalPickups > avg;
   }
@@ -324,8 +337,8 @@ class DashboardProvider extends ChangeNotifier {
         dotColor: residueAtEOD > 0.6
             ? const Color(0xFFFF4444)
             : residueAtEOD > 0.3
-                ? const Color(0xFFFFAA00)
-                : const Color(0xFF44FF88),
+            ? const Color(0xFFFFAA00)
+            : const Color(0xFF44FF88),
       ),
       MetricCell(
         label: 'WM CAPACITY',
@@ -334,8 +347,8 @@ class DashboardProvider extends ChangeNotifier {
         dotColor: wmCapacity < 40
             ? const Color(0xFFFF4444)
             : wmCapacity < 70
-                ? const Color(0xFFFFAA00)
-                : const Color(0xFF44FF88),
+            ? const Color(0xFFFFAA00)
+            : const Color(0xFF44FF88),
       ),
       MetricCell(
         label: 'FOCUS BLOCKS',

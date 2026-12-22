@@ -21,9 +21,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cognitrack/sync_trigger")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "hasPendingSyncTrigger" -> result.success(UsageEventBuffer.hasSyncTrigger(applicationContext))
+                    "hasPendingSyncTrigger" -> result.success(SyncTriggerStore.hasSyncTrigger(applicationContext))
                     "drainSyncTrigger" -> {
-                        UsageEventBuffer.drainSyncTrigger(applicationContext)
+                        SyncTriggerStore.drainSyncTrigger(applicationContext)
                         result.success(null)
                     }
                     else -> result.notImplemented()

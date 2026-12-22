@@ -15,6 +15,8 @@ class AuthProvider extends ChangeNotifier {
 
   User? _user;
   bool _isChecked = false;
+  bool _signingOut = false;
+  bool _disposed = false;
   bool _hasSeenOnboarding = false;
   // ⚠️ DEMO flavor: true when bypassed via local flag (no Firebase call needed)
   bool _demoAuthenticated = false;
@@ -26,10 +28,11 @@ class AuthProvider extends ChangeNotifier {
 
   AuthProvider({
     FirebaseAuth? auth,
+    GoogleSignIn? googleSignIn,
     bool hasSeenOnboarding = false,
     bool isDemo = false,
   }) : _auth = isDemo ? null : auth ?? FirebaseAuth.instance,
-       _googleSignIn = isDemo ? null : GoogleSignIn(),
+       _googleSignIn = isDemo ? null : googleSignIn ?? GoogleSignIn(),
        _hasSeenOnboarding = hasSeenOnboarding,
        _isDemo = isDemo {
     if (_isDemo) {
@@ -52,7 +55,9 @@ class AuthProvider extends ChangeNotifier {
   }
 
   bool get isDemo => _isDemo;
-  bool get isAuthenticated => _user != null || _demoAuthenticated;
+  bool get isAuthenticated =>
+      !_signingOut && (_user != null || _demoAuthenticated);
+  bool get isSigningOut => _signingOut;
   bool get isChecked => _isChecked;
   bool get hasSeenOnboarding => _hasSeenOnboarding;
   User? get currentUser => _user;
@@ -80,6 +85,7 @@ class AuthProvider extends ChangeNotifier {
   ///   Runs the full Google Sign-In → Firebase credential exchange flow.
   ///   Real uid is established — SyncEngine writes to Firestore.
   Future<void> signInWithGoogle() async {
+    if (_signingOut) throw StateError('Sign-out is still in progress');
     if (_isDemo) {
       // Demo flavor: bypass Google picker, use local flag only.
       _demoAuthenticated = true;
@@ -118,13 +124,21 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    // Sign out from both Firebase and Google (clears cached account too)
-    await Future.wait([_auth!.signOut(), _googleSignIn!.signOut()]);
-    notifyListeners();
+    if (_signingOut) return;
+    _signingOut = true;
+    notifyListeners(); // revoke active account before awaiting either SDK
+    try {
+      await Future.wait([_auth!.signOut(), _googleSignIn!.signOut()]);
+    } finally {
+      _user = _auth!.currentUser;
+      _signingOut = false;
+      if (!_disposed) notifyListeners();
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _timeoutTimer?.cancel();
     _sub?.cancel();
     super.dispose();

@@ -6,19 +6,41 @@ library;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../cognitive_engine/models.dart';
+import '../account/account_session.dart';
 
 class FirestoreClient {
   final FirebaseFirestore? _firestore;
   final FirebaseAuth? _auth;
+  final AccountSession? _session;
 
-  FirestoreClient({FirebaseFirestore? firestore, FirebaseAuth? auth})
-    : _firestore = firestore ?? FirebaseFirestore.instance,
-      _auth = auth ?? FirebaseAuth.instance;
+  FirestoreClient({
+    required AccountSession session,
+    FirebaseFirestore? firestore,
+    FirebaseAuth? auth,
+  }) : _session = session,
+       _firestore = firestore ?? FirebaseFirestore.instance,
+       _auth = auth ?? FirebaseAuth.instance;
 
   /// An intentionally disconnected client for demo mode.
-  FirestoreClient.demo() : _firestore = null, _auth = null;
+  FirestoreClient.demo() : _firestore = null, _auth = null, _session = null;
 
-  String? get _uid => _auth?.currentUser?.uid;
+  String? get _uid {
+    final session = _session;
+    if (session == null ||
+        !session.isCurrent ||
+        _auth?.currentUser?.uid != session.uid) {
+      return null;
+    }
+    return session.uid;
+  }
+
+  String _requireOwner(String deviceId) {
+    final uid = _uid;
+    if (uid == null || _session!.deviceId != deviceId) {
+      throw StateError('Account or installation changed');
+    }
+    return uid;
+  }
 
   bool get isAuthenticated => _uid != null;
 
@@ -27,8 +49,7 @@ class FirestoreClient {
   /// Write PhoneSyncPayload to users/{uid}/sessions/{date}.
   /// Merges into the existing session document (preserves desktopSessions).
   Future<void> writePhoneMetrics(PhoneSyncPayload payload) async {
-    final uid = _uid;
-    if (uid == null) throw StateError('Not authenticated');
+    final uid = _requireOwner(payload.deviceId);
 
     await _firestore!
         .collection('users')
@@ -41,6 +62,8 @@ class FirestoreClient {
           // first agent to write for a day, the document has no root 'date'
           // field, causing computeDerivedDayMetrics() to emit date=undefined
           // into the DerivedDayMetrics document.
+          // Rules require the authenticated UID on first document creation.
+          'userId': uid,
           'date': payload.date,
           'phoneMetrics': payload.toFirestore(),
         }, SetOptions(merge: true));
@@ -59,8 +82,7 @@ class FirestoreClient {
     required String platform,
     required String displayName,
   }) async {
-    final uid = _uid;
-    if (uid == null) throw StateError('Not authenticated');
+    final uid = _requireOwner(deviceId);
 
     final docRef = _firestore!
         .collection('users')
@@ -73,6 +95,7 @@ class FirestoreClient {
     // both stamp registeredAt, which would overwrite the original timestamp.
     await _firestore.runTransaction((txn) async {
       final snapshot = await txn.get(docRef);
+      _requireOwner(deviceId);
 
       final data = <String, dynamic>{
         'platform': platform,
@@ -92,8 +115,7 @@ class FirestoreClient {
 
   /// Update lastSeen on every sync.
   Future<void> updateDeviceLastSeen(String deviceId) async {
-    final uid = _uid;
-    if (uid == null) return;
+    final uid = _requireOwner(deviceId);
 
     await _firestore!
         .collection('users')
@@ -117,7 +139,7 @@ class FirestoreClient {
         .doc('preferences')
         .get();
 
-    return doc.exists ? doc.data() : null;
+    return _uid == uid && doc.exists ? doc.data() : null;
   }
 
   // ── Session reads (for dashboard) ─────────────────────────────────────────
@@ -133,6 +155,6 @@ class FirestoreClient {
         .collection('derived')
         .doc(date)
         .snapshots()
-        .map((snap) => snap.exists ? snap.data() : null);
+        .map((snap) => _uid == uid && snap.exists ? snap.data() : null);
   }
 }

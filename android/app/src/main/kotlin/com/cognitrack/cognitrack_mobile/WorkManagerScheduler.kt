@@ -54,18 +54,17 @@ object WorkManagerScheduler {
 
 /**
  * Worker that triggers a phone sync when the app is in the background.
- * Writes a sync trigger marker to SQLite so the Dart side picks it up
-   on the next event insert or app resume.
+ * Writes a data-free sync trigger marker for Dart to check on startup.
  */
 class SyncWorker(appContext: Context, workerParams: WorkerParameters)
     : Worker(appContext, workerParams) {
 
     override fun doWork(): Result {
-        if (BuildConfig.IS_DEMO) return Result.success()
+        if (BuildConfig.IS_DEMO || CaptureBoundary.current() == null) return Result.success()
         try {
-            // Buffer a sync trigger event via UsageEventBuffer so the Dart
+            // Buffer a sync trigger event via SyncTriggerStore so the Dart
             // side drains it on next app resume or event insert.
-            UsageEventBuffer.appendSyncTrigger(applicationContext)
+            SyncTriggerStore.appendSyncTrigger(applicationContext)
             return Result.success()
         } catch (e: Exception) {
             return Result.failure()
@@ -80,9 +79,9 @@ class HourlySyncWorker(appContext: Context, workerParams: WorkerParameters)
     : Worker(appContext, workerParams) {
 
     override fun doWork(): Result {
-        if (BuildConfig.IS_DEMO) return Result.success()
+        if (BuildConfig.IS_DEMO || CaptureBoundary.current() == null) return Result.success()
         try {
-            UsageEventBuffer.appendSyncTrigger(applicationContext)
+            SyncTriggerStore.appendSyncTrigger(applicationContext)
             return Result.success()
         } catch (e: Exception) {
             return Result.failure()
