@@ -27,6 +27,6 @@ object ExcludedPackages {
 
     /** Returns true if [pkg] is a launcher or CogniTrack itself. */
     fun isExcluded(pkg: String, ownPackageName: String): Boolean {
-        return pkg in LAUNCHER_PACKAGES || pkg == ownPackageName
+        return pkg in LAUNCHER_PACKAGES || pkg == ownPackageName || pkg == "com.android.systemui"
     }
 }

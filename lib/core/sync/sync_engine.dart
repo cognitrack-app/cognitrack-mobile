@@ -20,6 +20,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../account/account_session.dart';
+import '../../platform/android/usage_stats_collector.dart';
 
 import '../cognitive_engine/cognitive_engine.dart';
 import '../cognitive_engine/models.dart';
@@ -120,6 +121,7 @@ class SyncEngine with WidgetsBindingObserver {
   // When true, syncNow() and _flushPendingQueue() are no-ops so no real data
   // is ever written to Firestore during a demo run.
   final bool _isDemo;
+  final bool _isAndroid;
 
   static const _syncIntervalMinutes = 15;
 
@@ -133,11 +135,13 @@ class SyncEngine with WidgetsBindingObserver {
     Future<String> Function()? resolveDeviceId,
     Future<void> Function()? beforeSync,
     bool isDemo = false,
+    bool? isAndroid,
   }) : _store = store,
        _client = client,
        _connectivity = connectivity ?? Connectivity(),
        _resolveDeviceId = resolveDeviceId,
        _beforeSync = beforeSync,
+       _isAndroid = isAndroid ?? io.Platform.isAndroid,
        _isDemo = isDemo;
 
   /// Stream of sync health metrics for observability / debugging UI
@@ -225,7 +229,7 @@ class SyncEngine with WidgetsBindingObserver {
     _started = true;
     WidgetsBinding.instance.addObserver(this);
     // Drain any pending sync trigger from Android Worker (app was closed)
-    if (io.Platform.isAndroid) unawaited(_drainPendingSyncTrigger());
+    if (_isAndroid) unawaited(_drainPendingSyncTrigger());
     // 15-minute periodic sync
     _periodicTimer = Timer.periodic(
       const Duration(minutes: _syncIntervalMinutes),
@@ -312,16 +316,20 @@ class SyncEngine with WidgetsBindingObserver {
 
     try {
       await _beforeSync?.call();
-      final events = await _store.getEventsForDate(today);
-      if (events.isNotEmpty) {
-        final payload = await _buildPayload(today, events);
-        // Never overwrite existing cloud data with a fresh-install zero row.
+      final dirty = await _store.pendingCaptureDays();
+      for (final date in {...dirty.keys, today}) {
+        if (_stopped || !_client.isAuthenticated) return;
+        final events = await _store.getEventsForDate(date);
+        if (events.isEmpty) continue;
+        final payload = await _buildPayload(date, events);
         if (payload.totalSwitches != 0 ||
             payload.totalPickups != 0 ||
-            payload.totalScreenTime >= 0.001) {
+            payload.totalScreenTime > 0 ||
+            payload.breakEvents.isNotEmpty) {
           await _store.persistMetricsAndQueue(
             _payloadToMetricsRow(payload),
             jsonEncode(payload.toFirestore()),
+            captureWatermark: dirty[date],
           );
         }
       }
@@ -344,7 +352,19 @@ class SyncEngine with WidgetsBindingObserver {
     String date,
     List<AppEvent> events,
   ) async {
-    final report = calculateCognitiveDebt(events);
+    // A native active span measures time only. Its polling cadence must
+    // never generate debt, sustained-focus rewards, or a recovery reset.
+    // Earlier Android versions labelled app exits as idle.
+    final cognitiveEvents = events
+        .where(
+          (e) =>
+              e.eventType != EventType.active &&
+              !(e.eventType == EventType.idle &&
+                  e.appId.startsWith('android.')) &&
+              !(e.eventType == EventType.break_ && e.durationMs < minBreakMs),
+        )
+        .toList();
+    final report = calculateCognitiveDebt(cognitiveEvents);
 
     // Compute phone-specific extras
     final totalSwitches = events
@@ -359,6 +379,13 @@ class SyncEngine with WidgetsBindingObserver {
         .where((e) => e.eventType == EventType.switch_)
         .toList();
 
+    final hourlySwitches = List.filled(24, 0);
+    for (final event in switchEvents) {
+      hourlySwitches[DateTime.fromMillisecondsSinceEpoch(
+        event.timestamp,
+      ).hour]++;
+    }
+
     // Scan all 5-min windows and keep the maximum
     double velocityPeak = 0.0;
     int left = 0;
@@ -372,19 +399,20 @@ class SyncEngine with WidgetsBindingObserver {
       if (v > velocityPeak) velocityPeak = v;
     }
 
-    // Total screen time (sum of durationMs for all events → hours)
-    final totalMs = events.fold<int>(0, (sum, e) => sum + e.durationMs);
+    // Legacy Android exits held the duration of a completed app visit.
+    // Manual iOS sessions still carry duration on their switch row.
+    final usage = events
+        .where(
+          (e) =>
+              e.eventType == EventType.active ||
+              e.eventType == EventType.switch_ ||
+              (e.eventType == EventType.idle && e.appId.startsWith('android.')),
+        )
+        .toList();
+    final totalMs = usage.fold<int>(0, (sum, e) => sum + e.durationMs);
     final totalScreenTime = totalMs / 3600000.0;
-
-    // Category breakdown denominator: only switch events (active intent), matching desktop batchProcessor.ts
-    final switchMs = events
-        .where((e) => e.eventType == EventType.switch_)
-        .fold<int>(0, (sum, e) => sum + e.durationMs);
-    final breakdown = _computeCategoryBreakdown(events, switchMs);
-
-    // CRITICAL-1 FIX: extract break events from idle markers so the Cloud
-    // Function can compute recovery_verified_break_minutes and recovery radar.
-    final breakEvents = extractBreakEvents(events, report.hourlyDebt);
+    final breakdown = _computeCategoryBreakdown(usage, totalMs);
+    final breakEvents = extractBreakEvents(cognitiveEvents, report.hourlyDebt);
 
     final deviceId = await (_resolveDeviceId?.call() ?? _getDeviceId());
     final timezone = await _getDeviceTimezone();
@@ -392,12 +420,14 @@ class SyncEngine with WidgetsBindingObserver {
     return PhoneSyncPayload(
       date: date,
       deviceId: deviceId,
-      platform: io.Platform.isAndroid ? 'android' : 'ios',
+      platform: _isAndroid ? 'android' : 'ios',
       cognitiveDebt: report.cognitiveDebt,
       cognitiveLoadPct: report.cognitiveLoadPct,
       wmCapacityRemaining: report.wmCapacityRemaining,
       residueAtEOD: report.residueAtEOD,
       totalScreenTime: totalScreenTime,
+      totalTimeMs: totalMs,
+      hourlySwitches: hourlySwitches,
       totalSwitches: totalSwitches,
       totalPickups: totalPickups,
       switchVelocityPeak: velocityPeak,
@@ -413,9 +443,9 @@ class SyncEngine with WidgetsBindingObserver {
 
   CategoryBreakdown _computeCategoryBreakdown(
     List<AppEvent> events,
-    int switchMs,
+    int activeMs,
   ) {
-    if (switchMs == 0) {
+    if (activeMs == 0) {
       return const CategoryBreakdown(
         productive: 0,
         tools: 0,
@@ -427,40 +457,33 @@ class SyncEngine with WidgetsBindingObserver {
 
     final msPerCategory = <Category, int>{};
     for (final e in events) {
-      if (e.eventType != EventType.switch_) continue;
       msPerCategory[e.category] =
           (msPerCategory[e.category] ?? 0) + e.durationMs;
     }
 
-    // Tools apps (Terminal, Settings, IDE) are cognitively active.
-    // Keep tools as a separate category to match desktop DesktopCategoryBreakdown (5 categories).
-    // This ensures cross-platform parity for fragmentation and category analysis.
-    // Only switch events are counted (active intent), matching desktop batchProcessor.ts.
-    final toolsMs = msPerCategory[Category.tools] ?? 0;
-    final productiveMs = msPerCategory[Category.productive] ?? 0;
-
-    // Compute raw percentages
-    double rawPct(int ms) => (ms / switchMs * 100);
-
-    final rawProductive = rawPct(productiveMs);
-    final rawTools = rawPct(toolsMs);
-    final rawEntertainment = rawPct(msPerCategory[Category.entertainment] ?? 0);
-    final rawSocial = rawPct(msPerCategory[Category.social] ?? 0);
-
-    // ROUNDING FIX: Use floor for first four categories, let passiveWaste absorb remainder
-    // so the sum is always exactly 100. Matches desktop batchProcessor.ts logic.
-    final productive = rawProductive.floor();
-    final tools = rawTools.floor();
-    final entertainment = rawEntertainment.floor();
-    final social = rawSocial.floor();
-    final passiveWaste = 100 - productive - tools - entertainment - social;
-
+    // Largest remainders keep integer percentages at 100 without assigning
+    // rounding error to a category with no measured activity.
+    final scaled = [
+      for (final c in Category.values) 100 * (msPerCategory[c] ?? 0),
+    ];
+    final percentages = [for (final value in scaled) value ~/ activeMs];
+    final order = Category.values.toList()
+      ..sort((a, b) {
+        final diff =
+            (scaled[b.index] % activeMs) - (scaled[a.index] % activeMs);
+        return diff != 0 ? diff : a.index.compareTo(b.index);
+      });
+    final unassigned = 100 - percentages.reduce((a, b) => a + b);
+    for (final c in order.take(unassigned)) {
+      percentages[c.index]++;
+    }
+    double percent(Category c) => percentages[c.index].toDouble();
     return CategoryBreakdown(
-      productive: productive.toDouble(),
-      tools: tools.toDouble(),
-      entertainment: entertainment.toDouble(),
-      social: social.toDouble(),
-      passiveWaste: passiveWaste.toDouble(),
+      productive: percent(Category.productive),
+      tools: percent(Category.tools),
+      entertainment: percent(Category.entertainment),
+      social: percent(Category.social),
+      passiveWaste: percent(Category.passiveWaste),
     );
   }
 
@@ -523,7 +546,7 @@ class SyncEngine with WidgetsBindingObserver {
     // B6 FIX: Platform.localHostname leaks a user-identifiable string
     // (e.g. "gaurav-galaxy-s24"). Use the model number only — no username.
     String displayName;
-    if (io.Platform.isAndroid) {
+    if (_isAndroid) {
       final android = await DeviceInfoPlugin().androidInfo;
       displayName = 'Android ${android.model}';
     } else {
@@ -533,7 +556,7 @@ class SyncEngine with WidgetsBindingObserver {
 
     await _client.registerDevice(
       deviceId: deviceId,
-      platform: io.Platform.isAndroid ? 'android' : 'ios',
+      platform: _isAndroid ? 'android' : 'ios',
       displayName: displayName,
     );
   }
@@ -546,9 +569,9 @@ class SyncEngine with WidgetsBindingObserver {
       _store.account?.deviceId ??
       await loadInstallationDeviceId(await SharedPreferences.getInstance());
 
-  /// ENG-09: Get IANA timezone from the device.
-  /// Uses Intl API (available on both Android and iOS via Dart).
-  static Future<String> _getDeviceTimezone() async {
+  /// Android supplies its actual zone ID. Preserve the existing iOS fallback.
+  Future<String> _getDeviceTimezone() async {
+    if (_isAndroid) return UsageStatsCollector.timeZoneId();
     try {
       // Dart's Intl doesn't have a direct timezone API in all versions.
       // Use platform channel or compute from date offset.
