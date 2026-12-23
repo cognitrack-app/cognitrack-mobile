@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../cognitive_engine/models.dart';
 import '../cognitive_engine/constants.dart';
+import 'activity_snapshot_journal.dart';
 
 // ─── Row types ───────────────────────────────────────────────────────────────
 
@@ -170,7 +171,8 @@ class SQLiteStore {
   ///   can never distort cognitive metrics (switch counts, screen time,
   ///   break extraction).
   /// v4 repairs either pre-merge v2 lineage and a partially migrated v3.
-  static const _dbVersion = 4;
+  /// v5 adds the local activity snapshot journal, independent of legacy sync.
+  static const _dbVersion = 5;
 
   Database? _db;
   Future<Database>? _opening;
@@ -184,6 +186,15 @@ class SQLiteStore {
   SQLiteStore.forAccount(AccountSession owner)
     : _dbName = owner.databaseName,
       account = owner;
+
+  ActivitySnapshotJournal get activityTimeline {
+    final owner = account;
+    if (owner == null) {
+      throw StateError('Timeline journal requires an authenticated account');
+    }
+    owner.requireCurrent();
+    return ActivitySnapshotJournal(() => _database, owner);
+  }
 
   VoidCallback? onEventInserted;
 
@@ -303,6 +314,7 @@ class SQLiteStore {
     ''');
 
     await _createManualSessionsTable(db);
+    await ActivitySnapshotJournal.createTable(db);
   }
 
   /// Two development branches previously used v2 for different schemas.
@@ -312,6 +324,9 @@ class SQLiteStore {
     if (oldVersion < 4) {
       await _addCaptureTables(db);
       await _createManualSessionsTable(db);
+    }
+    if (oldVersion < 5) {
+      await ActivitySnapshotJournal.createTable(db);
     }
   }
 
