@@ -162,7 +162,12 @@ class PendingSyncRow {
 class SQLiteStore {
   final String _dbName;
   final AccountSession? account;
-  static const _dbVersion = 1;
+
+  /// v2 (Phase 3D): added `manual_sessions` — user-logged focus/break
+  /// sessions stored separately from auto-measured `app_events` so manual
+  /// entries can never distort cognitive metrics (switch counts, screen
+  /// time, break extraction).
+  static const _dbVersion = 2;
 
   Database? _db;
   Future<Database>? _opening;
@@ -207,6 +212,7 @@ class SQLiteStore {
       // Account switches may reopen the same owner while an older handle closes.
       singleInstance: account == null && _dbName != inMemoryDatabasePath,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
       // onConfigure fires BEFORE onCreate/onUpgrade and outside any transaction,
       // which is the ONLY safe place to run PRAGMA statements in sqflite.
       // Running PRAGMA journal_mode=WAL inside onCreate or onOpen throws:
@@ -287,6 +293,73 @@ class SQLiteStore {
         status        TEXT    NOT NULL DEFAULT 'pending' -- pending/synced/failed
       )
     ''');
+
+    await _createManualSessionsTable(db);
+  }
+
+  /// Schema migrations. v1 → v2 adds `manual_sessions` (Phase 3D).
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _createManualSessionsTable(db);
+    }
+  }
+
+  static Future<void> _createManualSessionsTable(Database db) async {
+    // ── Manual sessions (user-logged; NEVER mixed into app_events) ────────
+    // Phase 3D: previously ManualSessionLogger inserted synthetic 'switch'
+    // and 'idle' rows into app_events, which fabricated context switches,
+    // screen time, and break/recovery events in the cognitive engine.
+    // Manual entries now live here and are excluded from auto metrics.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS manual_sessions (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        date            TEXT    NOT NULL,             -- YYYY-MM-DD (local)
+        kind            TEXT    NOT NULL,             -- 'focus' | 'break'
+        startMs         INTEGER NOT NULL,             -- Unix ms
+        endMs           INTEGER NOT NULL,             -- Unix ms
+        durationMinutes INTEGER NOT NULL,
+        createdAt       INTEGER NOT NULL              -- Unix ms
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_manual_sessions_date
+        ON manual_sessions(date)
+    ''');
+  }
+
+  // ── Manual Sessions ────────────────────────────────────────────────────────
+
+  /// Insert a user-logged session. Never touches app_events or daily_metrics.
+  Future<void> insertManualSession({
+    required String date,
+    required String kind,
+    required int startMs,
+    required int endMs,
+    required int durationMinutes,
+  }) async {
+    final db = await _database;
+    await db.insert('manual_sessions', {
+      'date': date,
+      'kind': kind,
+      'startMs': startMs,
+      'endMs': endMs,
+      'durationMinutes': durationMinutes,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// All manual sessions for a local date (YYYY-MM-DD), oldest first.
+  Future<List<Map<String, Object?>>> getManualSessionsForDate(
+    String date,
+  ) async {
+    final db = await _database;
+    final rows = await db.query(
+      'manual_sessions',
+      where: 'date = ?',
+      whereArgs: [date],
+      orderBy: 'startMs ASC',
+    );
+    return rows;
   }
 
   // ── Raw Events ─────────────────────────────────────────────────────────────
