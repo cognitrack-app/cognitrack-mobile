@@ -22,7 +22,7 @@ enum Platform { darwin, win32, android, ios }
 
 enum DeviceType { phone, desktop }
 
-enum EventType { switch_, pickup, break_, idle }
+enum EventType { switch_, pickup, break_, idle, active }
 
 extension EventTypeExt on EventType {
   String get value {
@@ -33,6 +33,8 @@ extension EventTypeExt on EventType {
         return 'pickup';
       case EventType.break_:
         return 'break';
+      case EventType.active:
+        return 'active';
       case EventType.idle:
         return 'idle';
     }
@@ -46,6 +48,8 @@ extension EventTypeExt on EventType {
         return EventType.pickup;
       case 'break':
         return EventType.break_;
+      case 'active':
+        return EventType.active;
       case 'idle':
         return EventType.idle;
       default:
@@ -202,6 +206,9 @@ class PhoneSyncPayload {
   final double wmCapacityRemaining;
   final double residueAtEOD;
   final double totalScreenTime; // hours
+  // Optional only for older offline queue entries without these fields.
+  final int? totalTimeMs;
+  final List<int>? hourlySwitches;
   final int totalSwitches;
   final int totalPickups;
   final double switchVelocityPeak;
@@ -226,6 +233,8 @@ class PhoneSyncPayload {
     required this.wmCapacityRemaining,
     required this.residueAtEOD,
     required this.totalScreenTime,
+    this.totalTimeMs,
+    this.hourlySwitches,
     required this.totalSwitches,
     required this.totalPickups,
     required this.switchVelocityPeak,
@@ -258,6 +267,8 @@ class PhoneSyncPayload {
       wmCapacityRemaining: (map['wmCapacityRemaining'] as num).toDouble(),
       residueAtEOD: (map['residueAtEOD'] as num).toDouble(),
       totalScreenTime: (map['totalScreenTime'] as num).toDouble(),
+      totalTimeMs: (map['totalTimeMs'] as num?)?.toInt(),
+      hourlySwitches: (map['hourlySwitches'] as List?)?.cast<int>(),
       totalSwitches: (map['totalSwitches'] as num).toInt(),
       totalPickups: (map['totalPickups'] as num).toInt(),
       switchVelocityPeak: (map['switchVelocityPeak'] as num).toDouble(),
@@ -299,6 +310,8 @@ class PhoneSyncPayload {
     'wmCapacityRemaining': wmCapacityRemaining,
     'residueAtEOD': residueAtEOD,
     'totalScreenTime': totalScreenTime,
+    if (totalTimeMs != null) 'totalTimeMs': totalTimeMs,
+    if (hourlySwitches != null) 'hourlySwitches': hourlySwitches,
     'totalSwitches': totalSwitches,
     'totalPickups': totalPickups,
     'switchVelocityPeak': switchVelocityPeak,

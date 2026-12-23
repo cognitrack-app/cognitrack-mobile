@@ -8,7 +8,8 @@ import 'constants.dart';
 /// Extracts [BreakEvent] list from a sorted day's [AppEvent] array.
 ///
 /// Algorithm:
-///  - An [EventType.idle] event marks the START of a break.
+///  - A measured Android break has an explicit duration.
+///  - A legacy [EventType.idle] event marks the START of a break.
 ///  - The break ends when the next [EventType.switch_] event arrives.
 ///  - Breaks shorter than 5 minutes are dropped (micro-pauses, not recovery).
 ///  - [debtBefore] / [debtAfter] come from the hourly debt array produced by
@@ -29,22 +30,21 @@ List<BreakEvent> extractBreakEvents(
 
   for (int i = 0; i < events.length; i++) {
     final e = events[i];
-    if (e.eventType != EventType.idle) continue;
-
-    // Find the first switch event after this idle marker.
-    AppEvent? nextSwitch;
-    for (int j = i + 1; j < events.length; j++) {
-      if (events[j].eventType == EventType.switch_) {
-        nextSwitch = events[j];
-        break;
+    if (e.eventType != EventType.idle && e.eventType != EventType.break_) {
+      continue;
+    }
+    int endTs;
+    if (e.eventType == EventType.break_) {
+      endTs = e.timestamp + e.durationMs;
+    } else {
+      endTs = events.last.timestamp;
+      for (int j = i + 1; j < events.length; j++) {
+        if (events[j].eventType == EventType.switch_) {
+          endTs = events[j].timestamp;
+          break;
+        }
       }
     }
-
-    // If no subsequent switch (user went offline for the evening),
-    // fall back to the last event's timestamp in this day's event stream.
-    // Using DateTime.now() (sync time) would artificially inflate break
-    // duration if sync runs hours after the last event.
-    final endTs = nextSwitch?.timestamp ?? events.last.timestamp;
     final durationMs = endTs - e.timestamp;
 
     // Drop micro-pauses (< 5 min).
@@ -53,37 +53,46 @@ List<BreakEvent> extractBreakEvents(
     final startHour = DateTime.fromMillisecondsSinceEpoch(e.timestamp).hour;
     final endHour = DateTime.fromMillisecondsSinceEpoch(endTs).hour;
 
-    final debtBefore =
-        startHour < hourlyDebtPct.length ? hourlyDebtPct[startHour] : 0.0;
-    final debtAfter =
-        endHour < hourlyDebtPct.length ? hourlyDebtPct[endHour] : 0.0;
+    final debtBefore = startHour < hourlyDebtPct.length
+        ? hourlyDebtPct[startHour]
+        : 0.0;
+    final debtAfter = endHour < hourlyDebtPct.length
+        ? hourlyDebtPct[endHour]
+        : 0.0;
     final ptsRecovered = debtBefore > debtAfter ? debtBefore - debtAfter : 0.0;
 
     final durationMin = (durationMs / 60000).round();
 
-    final activityType = durationMin >= sleepBreakMin
+    // A non-interactive phone alone cannot establish what the user did.
+    final activityType =
+        e.eventType == EventType.break_ && e.appId.startsWith('android.')
+        ? 'IDLE'
+        : durationMin >= sleepBreakMin
         ? 'SLEEP'
         : durationMin >= structuredBreakMin
-            ? 'STRUCTURED'
-            : 'IDLE';
+        ? 'STRUCTURED'
+        : 'IDLE';
 
     final efficiencyPct = debtBefore > 0
         ? ((ptsRecovered / debtBefore) * 100).clamp(0, 100).round()
         : 0;
 
-    breaks.add(BreakEvent(
-      startTime: DateTime.fromMillisecondsSinceEpoch(e.timestamp)
-          .toUtc()
-          .toIso8601String(),
-      endTime:
-          DateTime.fromMillisecondsSinceEpoch(endTs).toUtc().toIso8601String(),
-      activityType: activityType,
-      durationMinutes: durationMin,
-      debtBefore: debtBefore,
-      debtAfter: debtAfter,
-      ptsRecovered: (ptsRecovered * 10).roundToDouble() / 10,
-      efficiencyPct: efficiencyPct,
-    ));
+    breaks.add(
+      BreakEvent(
+        startTime: DateTime.fromMillisecondsSinceEpoch(
+          e.timestamp,
+        ).toUtc().toIso8601String(),
+        endTime: DateTime.fromMillisecondsSinceEpoch(
+          endTs,
+        ).toUtc().toIso8601String(),
+        activityType: activityType,
+        durationMinutes: durationMin,
+        debtBefore: debtBefore,
+        debtAfter: debtAfter,
+        ptsRecovered: (ptsRecovered * 10).roundToDouble() / 10,
+        efficiencyPct: efficiencyPct,
+      ),
+    );
   }
 
   return breaks;

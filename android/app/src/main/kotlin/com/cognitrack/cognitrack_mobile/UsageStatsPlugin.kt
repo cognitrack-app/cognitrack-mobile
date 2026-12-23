@@ -9,15 +9,19 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
+import kotlinx.coroutines.*
+import java.util.TimeZone
 
 /** MethodChannel bridge for authenticated, permission-gated native collection. */
 class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
     private var captureToken: String? = null
+    private lateinit var scope: CoroutineScope
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         channel = MethodChannel(binding.binaryMessenger, "com.cognitrack/usage_stats")
         channel.setMethodCallHandler(this)
 
@@ -27,13 +31,15 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        scope.cancel()
         if (CaptureBoundary.end(captureToken)) ForegroundService.stop(context)
         captureToken = null
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
-            "hasPermission" -> result.success(hasUsagePermission())
+            "timeZoneId" -> result.success(TimeZone.getDefault().id)
+            "hasPermission" -> result.success(context.hasUsagePermission())
             "requestPermission" -> {
                 val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
                 intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -43,7 +49,7 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
             "beginAccountCapture" -> {
                 val token = call.argument<String>("token")
                 val owner = call.argument<String>("ownerKey")
-                if (BuildConfig.IS_DEMO || token == null || owner == null || !hasUsagePermission()) {
+                if (BuildConfig.IS_DEMO || token == null || owner == null || !context.hasUsagePermission()) {
                     result.error("CAPTURE_DENIED", "Authenticated capture and permission required", null)
                     return
                 }
@@ -61,31 +67,45 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
                 if (CaptureBoundary.end(call.argument<String>("token"))) ForegroundService.stop(context)
                 result.success(null)
             }
-            "drainAccountEvents" -> {
+            "drainAccountEvents", "ackAccountEvents" -> {
                 val grant = CaptureBoundary.current(call.argument<String>("token"))
-                if (grant == null) {
+                if (grant == null || !context.hasUsagePermission()) {
                     result.error("CAPTURE_DENIED", "Capture session changed", null)
-                } else {
-                    try { result.success(OwnedUsageBuffer.drain(context, grant)) }
-                    catch (e: Exception) { result.error("CAPTURE_DRAIN", e.message, null) }
+                    return
+                }
+                val throughId = call.argument<String>("throughId")
+                scope.launch {
+                    try {
+                        val page = withContext(Dispatchers.IO) {
+                            if (call.method == "drainAccountEvents") {
+                                OwnedUsageBuffer.read(context, grant)
+                            } else {
+                                OwnedUsageBuffer.acknowledge(context, grant, requireNotNull(throughId))
+                                null
+                            }
+                        }
+                        if (CaptureBoundary.isCurrent(grant) && context.hasUsagePermission()) {
+                            result.success(page)
+                        } else {
+                            result.error("CAPTURE_DENIED", "Capture session changed", null)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        result.error("CAPTURE_DRAIN", "Usage buffer unavailable", null)
+                    }
                 }
             }
             else -> result.notImplemented()
         }
     }
+}
 
-    private fun hasUsagePermission(): Boolean {
-        return try {
-            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-            val mode = appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                android.os.Process.myUid(),
-                context.packageName
-            )
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (e: Exception) {
-            false
-        }
-    }
-
+@Suppress("DEPRECATION")
+internal fun Context.hasUsagePermission(): Boolean = try {
+    val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName) ==
+        AppOpsManager.MODE_ALLOWED
+} catch (_: Exception) {
+    false
 }

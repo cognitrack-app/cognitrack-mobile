@@ -1,5 +1,6 @@
 package com.cognitrack.cognitrack_mobile
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import kotlin.math.abs
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 
@@ -36,7 +41,8 @@ class ForegroundService : Service() {
             val intent = Intent(context, ForegroundService::class.java).apply {
                 action = ACTION_START
             }
-            context.startForegroundService(intent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
         }
 
         fun stop(context: Context) {
@@ -48,7 +54,7 @@ class ForegroundService : Service() {
         super.onCreate()
         // Create notification channel synchronously — this is fast and required
         // before buildNotification() can succeed.
-        createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) createNotificationChannel()
         // NOTE: startForeground() is NOT called here. It is called at the top
         // of onStartCommand() so it always runs within the OS deadline regardless
         // of which code path reaches it first.
@@ -80,6 +86,15 @@ class ForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // Android 15+ limits background dataSync service time. Keep the existing
+    // grant readable, but collect no further activity until foreground resume.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        pollingGrant?.suspended = true
+        polling?.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
         polling?.cancel()
         serviceScope.cancel()
@@ -95,66 +110,76 @@ class ForegroundService : Service() {
     }
 
     private fun startPollingLoop(grant: CaptureBoundary.Grant) {
-        var lastQueriedEndMs = grant.sinceMs
+        val timeline = UsageTimeline(grant.nextQueryMs, packageName)
+        var previousOffset = System.currentTimeMillis() - SystemClock.elapsedRealtime()
         polling = serviceScope.launch {
-            while (isActive && CaptureBoundary.isCurrent(grant)) {
-                val endMs = System.currentTimeMillis()
-                if (endMs > lastQueriedEndMs) {
-                    val events = queryUsageEventsNative(lastQueriedEndMs, endMs)
-                    OwnedUsageBuffer.append(applicationContext, grant, events)
-                    lastQueriedEndMs = endMs
+            while (isActive && CaptureBoundary.isCurrent(grant) && !grant.suspended) {
+                if (!hasUsagePermission()) {
+                    withContext(Dispatchers.Main) {
+                        if (CaptureBoundary.isCurrent(grant)) {
+                            CaptureBoundary.end(grant.token)
+                            stopSelf()
+                        }
+                    }
+                    break
                 }
-                delay(pollIntervalMs)
+                val now = System.currentTimeMillis()
+                val offset = now - SystemClock.elapsedRealtime()
+                // Give Android a short window to publish recent transitions.
+                val end = now - 2_000L
+                try {
+                    if (abs(offset - previousOffset) > 2_000L || end < timeline.cursor - 2_000L) {
+                        timeline.skipTo(now)
+                    } else if (end > timeline.cursor) {
+                        val edges = queryUsageEventsNative(timeline.cursor, end)
+                        ensureActive()
+                        if (edges == null || !hasUsagePermission()) {
+                            timeline.skipTo(end)
+                        } else {
+                            val usable = getSystemService(PowerManager::class.java).isInteractive &&
+                                !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+                            val rows = timeline.advance(end, edges, usable)
+                            if (CaptureBoundary.isCurrent(grant) && !grant.suspended) {
+                                OwnedUsageBuffer.append(applicationContext, grant, rows)
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Unknown history cannot be counted as uninterrupted usage.
+                    timeline.skipTo(end)
+                    Log.w("CogniTrack", "Usage poll skipped: ${e.javaClass.simpleName}")
+                }
+                previousOffset = offset
+                grant.nextQueryMs = timeline.cursor
+                delay(pollIntervalMs.coerceIn(5_000L, 60_000L))
             }
         }
     }
 
-    /**
-     * Query UsageStatsManager natively and return the raw event list.
-     * Only MOVE_TO_FOREGROUND / MOVE_TO_BACKGROUND events are collected.
-     * Launcher and system packages are filtered out.
-     */
-    private fun queryUsageEventsNative(
-        startMs: Long,
-        endMs:   Long,
-    ): List<Map<String, Any>> {
-        val usm = applicationContext.getSystemService(Context.USAGE_STATS_SERVICE)
-            as? UsageStatsManager ?: return emptyList()
-
-        val usageEvents = usm.queryEvents(startMs, endMs)
-        val result      = mutableListOf<Map<String, Any>>()
-        val event       = UsageEvents.Event()
-        val lastFgTs    = mutableMapOf<String, Long>()
-
-        while (usageEvents.hasNextEvent()) {
-            usageEvents.getNextEvent(event)
-            val pkg = event.packageName ?: continue
-            if (ExcludedPackages.isExcluded(pkg, packageName)) continue
-
-            when (event.eventType) {
-                UsageEvents.Event.MOVE_TO_FOREGROUND -> {
-                    lastFgTs[pkg] = event.timeStamp
-                    result.add(mapOf(
-                        "packageName" to pkg,
-                        "timestamp"   to event.timeStamp,
-                        "eventType"   to "switch",
-                        "durationMs"  to 0L,
-                    ))
-                }
-                UsageEvents.Event.MOVE_TO_BACKGROUND -> {
-                    val fgTs     = lastFgTs[pkg] ?: event.timeStamp
-                    val duration = event.timeStamp - fgTs
-                    result.add(mapOf(
-                        "packageName" to pkg,
-                        "timestamp"   to event.timeStamp,
-                        "eventType"   to "idle",
-                        "durationMs"  to duration,
-                    ))
-                    lastFgTs.remove(pkg)
-                }
+    private fun queryUsageEventsNative(start: Long, end: Long): List<UsageEdge>? {
+        val manager = getSystemService(UsageStatsManager::class.java) ?: return null
+        val events = manager.queryEvents(start, end) ?: return null
+        val edges = mutableListOf<UsageEdge>()
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            if (!events.getNextEvent(event)) return null
+            // RESUMED/PAUSED share the legacy MOVE_TO_FOREGROUND/BACKGROUND
+            // numeric values on pre-29 devices. Lock events may have no package.
+            val kind = when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> UsageKind.RESUME
+                UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED -> UsageKind.PAUSE
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> UsageKind.SCREEN_OFF
+                UsageEvents.Event.SCREEN_INTERACTIVE -> UsageKind.SCREEN_ON
+                UsageEvents.Event.KEYGUARD_SHOWN -> UsageKind.LOCK
+                UsageEvents.Event.KEYGUARD_HIDDEN -> UsageKind.UNLOCK
+                UsageEvents.Event.DEVICE_SHUTDOWN, UsageEvents.Event.DEVICE_STARTUP -> UsageKind.RESET
+                else -> continue
             }
+            edges.add(UsageEdge(event.timeStamp, kind, event.packageName, event.className))
         }
-        return result
+        return edges
     }
 
     // ── Notification ──────────────────────────────────────────────────────────

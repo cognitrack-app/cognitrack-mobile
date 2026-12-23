@@ -23,6 +23,21 @@ class UsageStatsCollector {
   Future<void> endAccountCapture(String token) =>
       _channel.invokeMethod('endAccountCapture', {'token': token});
 
+  Future<void> acknowledgeAccountEvents(String token, String throughId) =>
+      _channel.invokeMethod('ackAccountEvents', {
+        'token': token,
+        'throughId': throughId,
+      });
+
+  static Future<String> timeZoneId() async {
+    final zone = await _channel.invokeMethod<String>('timeZoneId');
+    if (zone == null || zone.trim().isEmpty) {
+      throw StateError('Android time zone unavailable');
+    }
+    return zone;
+  }
+
+  /// The native buffer retains this ordered prefix until SQLite commits it.
   Future<List<AppEvent>> drainAccountEvents(String token) async {
     final raw = await _channel.invokeMethod<List<dynamic>>(
       'drainAccountEvents',
@@ -32,14 +47,26 @@ class UsageStatsCollector {
       final m = Map<String, dynamic>.from(item as Map);
       final packageName = m['packageName'] as String;
       final timestamp = m['timestamp'] as int;
+      final eventId = m['eventId'] as String;
+      final duration = m['durationMs'] as int;
+      final kind = m['eventType'] as String;
+      if (eventId.isEmpty ||
+          packageName.isEmpty ||
+          timestamp < 0 ||
+          !const {'switch', 'active', 'pickup', 'break'}.contains(kind) ||
+          (kind == 'active' || kind == 'break'
+              ? duration <= 0
+              : duration != 0)) {
+        throw const FormatException('Invalid native usage event');
+      }
       final appId = normalizeAppId(packageName, Platform.android);
       return AppEvent(
-        id: '${timestamp}_${packageName.hashCode}',
+        id: eventId,
         timestamp: timestamp,
         appId: appId,
         category: resolveCategory(appId),
-        durationMs: m['durationMs'] as int,
-        eventType: EventTypeExt.fromString(m['eventType'] as String),
+        durationMs: duration,
+        eventType: EventTypeExt.fromString(kind),
         deviceType: DeviceType.phone,
       );
     }).toList();

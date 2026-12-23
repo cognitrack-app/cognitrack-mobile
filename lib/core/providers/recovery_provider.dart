@@ -76,7 +76,8 @@ class RecoveryProvider extends ChangeNotifier {
           .where(
             (e) =>
                 e.eventType == EventType.break_ ||
-                e.eventType == EventType.idle,
+                (e.eventType == EventType.idle &&
+                    !e.appId.startsWith('android.')),
           )
           .toList();
     } catch (e, st) {
@@ -201,7 +202,11 @@ class RecoveryProvider extends ChangeNotifier {
       final eff = before > 0 ? (delta / before).clamp(0.0, 1.0) : 0.0;
 
       final timeLabel = DateFormat('HH:mm').format(breakDt);
-      final breakType = event.durationMs >= 20 * 60 * 1000
+      final breakType =
+          event.eventType == EventType.break_ &&
+              event.appId.startsWith('android.')
+          ? 'Screen locked or off'
+          : event.durationMs >= 20 * 60 * 1000
           ? 'Extended Break'
           : event.eventType == EventType.idle
           ? 'Idle Window'

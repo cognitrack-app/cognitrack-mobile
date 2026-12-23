@@ -3,8 +3,8 @@ library;
 
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import '../../core/account/account_session.dart';
-import '../../core/cognitive_engine/models.dart';
 import '../../core/database/sqlite_store.dart';
 import 'usage_stats_collector.dart';
 
@@ -14,7 +14,7 @@ class AndroidAccountCapture {
   final UsageStatsCollector collector;
   Timer? _timer;
   bool _running = false;
-  bool _draining = false;
+  Future<void>? _draining;
   Future<void>? _starting;
   int? _startingGeneration;
   int _generation = 0;
@@ -26,7 +26,7 @@ class AndroidAccountCapture {
   }) : collector = collector ?? UsageStatsCollector();
 
   Future<void> start() async {
-    if (!session.isCurrent || _running) return;
+    if (!session.isCurrent) return;
     final generation = _generation;
     final existing = _starting;
     if (existing != null) {
@@ -50,7 +50,11 @@ class AndroidAccountCapture {
 
   Future<void> _start(int generation) async {
     try {
-      if (!session.isCurrent || !await collector.hasPermission()) return;
+      if (!session.isCurrent) return;
+      if (!await collector.hasPermission()) {
+        if (_running && generation == _generation) await stop();
+        return;
+      }
       if (!session.isCurrent || generation != _generation) return;
       await collector.beginAccountCapture(session);
       if (!session.isCurrent || generation != _generation) {
@@ -58,7 +62,7 @@ class AndroidAccountCapture {
         return;
       }
       _running = true;
-      _timer = Timer.periodic(
+      _timer ??= Timer.periodic(
         const Duration(minutes: 1),
         (_) => unawaited(drain()),
       );
@@ -68,35 +72,42 @@ class AndroidAccountCapture {
     }
   }
 
-  Future<void> drain() async {
-    if (!_running || !session.isCurrent || _draining) return;
-    _draining = true;
-    final generation = _generation;
+  Future<void> drain() {
+    if (!_running || !session.isCurrent) return Future.value();
+    // A concurrent sync must wait until the native read has reached SQLite.
+    return _draining ??= _read(
+      _generation,
+    ).whenComplete(() => _draining = null);
+  }
+
+  Future<void> _read(int generation) async {
+    bool current() =>
+        _running && session.isCurrent && generation == _generation;
     try {
-      final events = await collector.drainAccountEvents(session.token);
-      for (final event in events) {
-        if (generation != _generation || !session.isCurrent || !_running) break;
-        if (!session.acceptsCapturedInterval(
-          timestamp: event.timestamp,
-          durationMs: event.durationMs,
-        )) {
-          continue;
-        }
-        await store.insertEvent(
-          RawEventInsert(
+      if (!await collector.hasPermission()) {
+        if (current()) await stop();
+        return;
+      }
+      while (current()) {
+        final events = await collector.drainAccountEvents(session.token);
+        if (!current() || events.isEmpty) return;
+        final accepted = events.where(
+          (event) => session.acceptsCapturedInterval(
             timestamp: event.timestamp,
-            appId: event.appId,
-            category: event.category.name,
-            eventType: event.eventType.value,
             durationMs: event.durationMs,
-            deviceType: event.deviceType.name,
           ),
         );
+        await store.insertCapturedEvents(accepted, current);
+        if (!current()) return;
+        await collector.acknowledgeAccountEvents(session.token, events.last.id);
+        if (events.length < 512) return;
       }
+    } on PlatformException catch (error) {
+      if (error.code == 'CAPTURE_DENIED' && current()) await stop();
+      debugPrint('[account capture] native read stopped: ${error.code}');
     } catch (error) {
-      debugPrint('[account capture] drain stopped: $error');
-    } finally {
-      _draining = false;
+      // The unacknowledged prefix remains available for an idempotent retry.
+      debugPrint('[account capture] drain stopped: ${error.runtimeType}');
     }
   }
 

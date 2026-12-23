@@ -163,6 +163,7 @@ class RecordingDocument extends Fake
 class ControlledCapture extends UsageStatsCollector {
   final started = <String>[];
   final ended = <String>[];
+  final acknowledged = <String>[];
   final pending = Completer<List<AppEvent>>();
   final entered = Completer<void>();
   @override
@@ -175,6 +176,11 @@ class ControlledCapture extends UsageStatsCollector {
   @override
   Future<void> endAccountCapture(String token) async {
     ended.add(token);
+  }
+
+  @override
+  Future<void> acknowledgeAccountEvents(String token, String throughId) async {
+    acknowledged.add(throughId);
   }
 
   @override
@@ -506,6 +512,7 @@ void main() {
       bridge.pending.complete([event(a.startedAtMs + 500)]);
       await started;
       expect(bridge.ended, [a.token]);
+      expect(bridge.acknowledged, isEmpty);
       final bStore = SQLiteStore.forAccount(
         AccountSession(uid: 'B', deviceId: 'device', currentUid: () => uid),
       );
@@ -547,6 +554,7 @@ void main() {
       await started;
       final day = DateTime.now().toIso8601String().substring(0, 10);
       expect(await store.getEventsForDate(day), hasLength(1));
+      expect(bridge.acknowledged, ['${a.startedAtMs + 200}']);
       await capture.stop();
       await store.close();
     },

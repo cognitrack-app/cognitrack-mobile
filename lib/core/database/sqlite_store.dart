@@ -1,5 +1,5 @@
 /// SQLite store — local-first storage for CogniTrack mobile.
-/// Mirrors the desktop's sqliteStore.ts schema exactly.
+/// Android capture spans are stored with their start timestamp.
 library;
 
 import '../account/account_session.dart';
@@ -162,7 +162,7 @@ class PendingSyncRow {
 class SQLiteStore {
   final String _dbName;
   final AccountSession? account;
-  static const _dbVersion = 1;
+  static const _dbVersion = 2;
 
   Database? _db;
   Future<Database>? _opening;
@@ -207,6 +207,9 @@ class SQLiteStore {
       // Account switches may reopen the same owner while an older handle closes.
       singleInstance: account == null && _dbName != inMemoryDatabasePath,
       onCreate: _onCreate,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) await _addCaptureTables(db);
+      },
       // onConfigure fires BEFORE onCreate/onUpgrade and outside any transaction,
       // which is the ONLY safe place to run PRAGMA statements in sqflite.
       // Running PRAGMA journal_mode=WAL inside onCreate or onOpen throws:
@@ -224,6 +227,9 @@ class SQLiteStore {
           'app_events',
           where: 'timestamp < ?',
           whereArgs: [DateTime.now().millisecondsSinceEpoch - ttlSevenDaysMs],
+        );
+        await db.execute(
+          'DELETE FROM capture_days WHERE lastId NOT IN (SELECT id FROM app_events)',
         );
       },
     );
@@ -247,6 +253,8 @@ class SQLiteStore {
       CREATE INDEX IF NOT EXISTS idx_events_timestamp
         ON app_events(timestamp)
     ''');
+
+    await _addCaptureTables(db);
 
     // ── Daily metrics (synced to Firestore as 11 scalars) ───────────────────
     await db.execute('''
@@ -291,6 +299,82 @@ class SQLiteStore {
 
   // ── Raw Events ─────────────────────────────────────────────────────────────
 
+  Future<void> _addCaptureTables(Database db) async {
+    await db.execute('ALTER TABLE app_events ADD COLUMN captureId TEXT');
+    await db.execute(
+      'CREATE UNIQUE INDEX idx_capture_id ON app_events(captureId)',
+    );
+    await db.execute(
+      'CREATE TABLE capture_days (date TEXT PRIMARY KEY, lastId INTEGER NOT NULL)',
+    );
+  }
+
+  /// Native durations end at timestamp. Store non-overlapping start-based
+  /// fragments by local calendar day. A retried prefix is safe after a lost ack.
+  Future<void> insertCapturedEvents(
+    Iterable<AppEvent> events,
+    bool Function() current,
+  ) async {
+    final db = await _database;
+    final changed = await db.transaction((txn) async {
+      final dirty = <String, int>{};
+      for (final event in events) {
+        if (!current()) throw StateError('Capture grant changed');
+        final span =
+            event.eventType == EventType.active ||
+            event.eventType == EventType.break_;
+        var from = span ? event.timestamp - event.durationMs : event.timestamp;
+        var part = 0;
+        do {
+          final local = DateTime.fromMillisecondsSinceEpoch(from);
+          final nextDay = DateTime(
+            local.year,
+            local.month,
+            local.day + 1,
+          ).millisecondsSinceEpoch;
+          final end = math.min(event.timestamp, nextDay);
+          // Apply the same minimum as the daily recovery calculation. A
+          // sub-threshold midnight fragment cannot generate a daily report.
+          if (event.eventType == EventType.break_ && end - from < minBreakMs) {
+            from = end;
+            part++;
+            continue;
+          }
+          final date = local.toIso8601String().substring(0, 10);
+          final row = RawEventInsert(
+            timestamp: from,
+            appId: event.appId,
+            category: event.category.name,
+            eventType: event.eventType.value,
+            durationMs: span ? end - from : event.durationMs,
+          );
+          final id = await txn.insert('app_events', {
+            ...row.toMap(),
+            'captureId': '${event.id}:${part++}',
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          if (id > 0) dirty[date] = id;
+          from = end;
+        } while (from < event.timestamp);
+      }
+      for (final entry in dirty.entries) {
+        await txn.insert('capture_days', {
+          'date': entry.key,
+          'lastId': entry.value,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      if (!current()) throw StateError('Capture grant changed');
+      return dirty.isNotEmpty;
+    });
+    if (changed) onEventInserted?.call();
+  }
+
+  Future<Map<String, int>> pendingCaptureDays() async {
+    final rows = await (await _database).query('capture_days', orderBy: 'date');
+    return {
+      for (final row in rows) row['date'] as String: row['lastId'] as int,
+    };
+  }
+
   /// Insert a single raw app event.
   /// TTL enforcement (7-day cleanup) is handled once at DB open, not per insert.
   Future<void> insertEvent(RawEventInsert event) async {
@@ -305,13 +389,13 @@ class SQLiteStore {
     final start = DateTime.parse(
       date,
     ).copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
-    final end = start.add(const Duration(days: 1));
+    final end = DateTime(start.year, start.month, start.day + 1);
 
     final rows = await db.query(
       'app_events',
       where: 'timestamp >= ? AND timestamp < ?',
       whereArgs: [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch],
-      orderBy: 'timestamp ASC',
+      orderBy: 'timestamp ASC, id ASC',
     );
 
     return rows
@@ -332,34 +416,18 @@ class SQLiteStore {
         .toList();
   }
 
-  /// Count of raw switch events today.
-  Future<int> getSwitchCountToday() async {
-    final db = await _database;
-    final today = DateTime.now().copyWith(
-      hour: 0,
-      minute: 0,
-      second: 0,
-      millisecond: 0,
-    );
-    final result = await db.rawQuery(
-      "SELECT COUNT(*) as count FROM app_events WHERE timestamp >= ? AND eventType = 'switch'",
-      [today.millisecondsSinceEpoch],
-    );
-    return (result.first['count'] as int?) ?? 0;
-  }
+  Future<int> getSwitchCountToday() => _countToday(EventType.switch_);
 
-  /// Count of pickup events today.
-  Future<int> getPickupCountToday() async {
+  Future<int> getPickupCountToday() => _countToday(EventType.pickup);
+
+  Future<int> _countToday(EventType type) async {
     final db = await _database;
-    final today = DateTime.now().copyWith(
-      hour: 0,
-      minute: 0,
-      second: 0,
-      millisecond: 0,
-    );
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day);
+    final end = DateTime(now.year, now.month, now.day + 1);
     final result = await db.rawQuery(
-      "SELECT COUNT(*) as count FROM app_events WHERE timestamp >= ? AND eventType = 'pickup'",
-      [today.millisecondsSinceEpoch],
+      'SELECT COUNT(*) AS count FROM app_events WHERE timestamp >= ? AND timestamp < ? AND eventType = ?',
+      [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch, type.value],
     );
     return (result.first['count'] as int?) ?? 0;
   }
@@ -394,8 +462,9 @@ class SQLiteStore {
   /// An existing row keeps its retry state, including exhausted failures.
   Future<void> persistMetricsAndQueue(
     DailyMetricsRow metrics,
-    String payload,
-  ) async {
+    String payload, {
+    int? captureWatermark,
+  }) async {
     final db = await _database;
     await db.transaction((txn) async {
       await _writeDailyMetrics(txn, metrics);
@@ -416,6 +485,14 @@ class SQLiteStore {
         where: 'date = ?',
         whereArgs: [metrics.date],
       );
+      // Later native inserts must survive a sync that already read this day.
+      if (captureWatermark != null) {
+        await txn.delete(
+          'capture_days',
+          where: 'date = ? AND lastId = ?',
+          whereArgs: [metrics.date, captureWatermark],
+        );
+      }
     });
   }
 
@@ -599,14 +676,14 @@ class SQLiteStore {
     final start = DateTime.parse(
       date,
     ).copyWith(hour: 0, minute: 0, second: 0, millisecond: 0);
-    final end = start.add(const Duration(days: 1));
+    final end = DateTime(start.year, start.month, start.day + 1);
 
     final rows = await db.query(
       'app_events',
       where:
           "timestamp >= ? AND timestamp < ? AND eventType = 'break'", // ignore: prefer_single_quotes
       whereArgs: [start.millisecondsSinceEpoch, end.millisecondsSinceEpoch],
-      orderBy: 'timestamp ASC',
+      orderBy: 'timestamp ASC, id ASC',
     );
 
     return rows
