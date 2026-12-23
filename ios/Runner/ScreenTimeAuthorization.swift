@@ -77,22 +77,18 @@ enum ScreenTimeAuthorization {
     /// Maps AuthorizationCenter.shared.authorizationStatus to a wire string.
     /// Denial and revocation are indistinguishable in the FamilyControls API —
     /// both surface as .denied (or .notDetermined after a full reset).
+    /// Single exhaustive switch: `.approvedWithDataAccess` is unreachable
+    /// below iOS 26.4 (the system never reports it there); the guard maps it
+    /// defensively instead of leaving the switch non-exhaustive.
     private static func authorizationStatusString() -> String {
-        if #available(iOS 26.4, *) {
-            switch AuthorizationCenter.shared.authorizationStatus {
-            case .notDetermined: return "notDetermined"
-            case .denied: return "denied"
-            case .approved: return "approved"
-            case .approvedWithDataAccess: return "approvedWithDataAccess"
-            @unknown default: return "unknown"
-            }
-        } else {
-            switch AuthorizationCenter.shared.authorizationStatus {
-            case .notDetermined: return "notDetermined"
-            case .denied: return "denied"
-            case .approved: return "approved"
-            @unknown default: return "unknown"
-            }
+        switch AuthorizationCenter.shared.authorizationStatus {
+        case .notDetermined: return "notDetermined"
+        case .denied: return "denied"
+        case .approved: return "approved"
+        case .approvedWithDataAccess:
+            if #available(iOS 26.4, *) { return "approvedWithDataAccess" }
+            return "approved"
+        @unknown default: return "unknown"
         }
     }
 
