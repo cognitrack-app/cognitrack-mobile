@@ -9,17 +9,37 @@ import 'package:flutter/material.dart' show Color;
 import 'package:intl/intl.dart';
 import '../database/sqlite_store.dart';
 import '../sync/sync_engine.dart';
+import '../metrics/derived_feed.dart';
+import '../metrics/derived_day.dart';
 
 class DashboardProvider extends ChangeNotifier {
   bool _disposed = false;
   @override
   void dispose() {
     _disposed = true;
+    _feed?.removeListener(_onDerived);
     super.dispose();
   }
 
   final SQLiteStore _store;
   final SyncEngine _sync;
+  final DerivedMetricsFeed? _feed;
+  bool get live => _feed != null;
+  DerivedDay? get _derived => _feed?.day;
+  bool get hasObservedMetrics =>
+      live ? _derived?.hasCoreMetrics == true : today != null;
+  bool get hasPickups => live ? _derived?.pickups != null : today != null;
+  bool get hasDeviceHours =>
+      live ? _derived?.deviceHours != null : today != null;
+  String get displayDate =>
+      _derived?.date ?? today?.date ?? calendarDate(DateTime.now());
+  String get sourceStatus => live ? _feed!.statusLabel : 'Local demo data';
+  void _onDerived() {
+    if (_disposed) return;
+    loading = _feed!.loading;
+    error = _feed.failed ? 'Server summary unavailable' : null;
+    notifyListeners();
+  }
 
   DailyMetricsRow? today;
   DailyMetricsRow? yesterday;
@@ -28,15 +48,28 @@ class DashboardProvider extends ChangeNotifier {
   bool loading = true;
   String? error;
 
-  DashboardProvider({required SQLiteStore store, required SyncEngine sync})
-    : _store = store,
-      _sync = sync {
-    load();
+  DashboardProvider({
+    required SQLiteStore store,
+    required SyncEngine sync,
+    DerivedMetricsFeed? feed,
+  }) : _store = store,
+       _sync = sync,
+       _feed = feed {
+    if (feed != null) {
+      feed.addListener(_onDerived);
+      _onDerived();
+    } else {
+      load();
+    }
   }
 
   // ── Load ──────────────────────────────────────────────────────────────────
 
   Future<void> load() async {
+    if (live) {
+      await _feed!.ensureCurrent();
+      return;
+    }
     // Only show shimmer on the very first load (no data yet).
     // Subsequent refresh() calls must NOT flash loading=true or the screen
     // flickers back to shimmer while perfectly good data is already visible.
@@ -73,31 +106,62 @@ class DashboardProvider extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> refresh() async => load();
+  Future<void> refresh() async {
+    if (live) {
+      await _feed!.refresh();
+    } else {
+      await load();
+    }
+  }
 
   // ── Computed ──────────────────────────────────────────────────────────────
 
-  double get cogDebtPct => today?.cognitiveLoadPct ?? 0;
-  double get cogDebtPts => today?.cognitiveDebt ?? 0;
-  double get wmCapacity => today?.wmCapacityRemaining ?? 100;
-  double get residueAtEOD => today?.residueAtEOD ?? 0;
-  int get totalSwitches => today?.totalSwitches ?? 0;
-  int get totalPickups => today?.totalPickups ?? 0;
-  double get screenTime => today?.totalScreenTime ?? 0;
-  double get switchVelocity => today?.switchVelocityPeak ?? 0;
-  int? get peakLoadHour => today?.peakLoadHour;
+  double get cogDebtPct =>
+      live ? _derived?.loadPct ?? 0 : today?.cognitiveLoadPct ?? 0;
+  double get cogDebtPts => live
+      ? _derived?.number('cognitive_debt_points_absolute', min: 0) ?? 0
+      : today?.cognitiveDebt ?? 0;
+  double get wmCapacity =>
+      live ? _derived?.wmCapacity ?? 0 : today?.wmCapacityRemaining ?? 100;
+  double get residueAtEOD => live
+      ? (_derived?.number('attention_residue_score_pct', min: 0, max: 100) ??
+                0) /
+            100
+      : today?.residueAtEOD ?? 0;
+  int get totalSwitches =>
+      live ? _derived?.switches ?? 0 : today?.totalSwitches ?? 0;
+  int get totalPickups =>
+      live ? _derived?.pickups ?? 0 : today?.totalPickups ?? 0;
+  double get screenTime =>
+      live ? _derived?.deviceHours ?? 0 : today?.totalScreenTime ?? 0;
+  double get switchVelocity => live
+      ? _derived?.number('combined_switch_velocity_peak', min: 0) ?? 0
+      : today?.switchVelocityPeak ?? 0;
+  int? get peakLoadHour =>
+      live ? _derived?.count('stress_peak_hour') : today?.peakLoadHour;
 
-  bool get isCritical => cogDebtPct > 70;
-  bool get isHighVolatility => switchVelocity > 80;
+  bool get isCritical => live
+      ? hasObservedMetrics &&
+            _derived?.label('cognitive_debt_severity') == 'CRITICAL'
+      : cogDebtPct > 70;
+  bool get isHighVolatility => live
+      ? hasObservedMetrics &&
+            _derived?.label('context_switches_volatility_level') ==
+                'HIGH_VOLATILITY'
+      : switchVelocity * 60 > 80;
 
   /// Real minutes since last successful sync.
   int get lastSyncMinutesAgo {
-    final last = _sync.lastSyncAt;
+    final last = live ? _derived?.receivedAt : _sync.lastSyncAt;
     if (last == null) return -1; // -1 = never synced
-    return DateTime.now().difference(last).inMinutes;
+    final age = DateTime.now().difference(last).inMinutes;
+    return age < 0 ? -1 : age;
   }
 
   double get screenTimeDelta {
+    if (live) {
+      return 0; // phone-only comparison is not a combined device-hours delta
+    }
     final t = today?.totalScreenTime ?? 0;
     final y = yesterday?.totalScreenTime ?? 0;
     if (y == 0) return 0;
@@ -105,6 +169,11 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   double get cogDebtDelta {
+    if (live) {
+      return _derived?.flag('debt_yesterday_comparable') == true
+          ? _derived?.number('debt_arc_net_pts_delta') ?? 0
+          : 0;
+    }
     final t = today?.cognitiveDebt ?? 0;
     final y = yesterday?.cognitiveDebt ?? 0;
     if (y == 0) return 0;
@@ -112,6 +181,11 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   double? get weekOverWeekDelta {
+    if (live) {
+      return _derived?.flag('same_weekday_comparable') == true
+          ? _derived?.number('cognitive_debt_wow_change_pct')
+          : null;
+    }
     if (twoWeeks.length < 14) return null;
     final thisWeek = twoWeeks.sublist(twoWeeks.length - 7);
     final lastWeek = twoWeeks.sublist(0, 7);
@@ -130,6 +204,9 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get cogDebtDeltaLabel {
+    if (live && _derived?.flag('debt_yesterday_comparable') != true) {
+      return 'Comparison unavailable';
+    }
     final d = cogDebtDelta;
     if (d == 0) return 'stable';
     return '${d > 0 ? '+' : ''}${d.toStringAsFixed(0)} pts neural load';
@@ -138,10 +215,13 @@ class DashboardProvider extends ChangeNotifier {
   String get weekOverWeekLabel {
     final d = weekOverWeekDelta;
     if (d == null) return 'Not enough data';
-    return '${d >= 0 ? '+' : ''}${d.toStringAsFixed(1)}% vs Prev. Week';
+    return '${d >= 0 ? '+' : ''}${d.toStringAsFixed(1)}% vs ${live ? 'same day last week' : 'Prev. Week'}';
   }
 
   String get attnResidueLabel {
+    if (live) {
+      return _derived?.label('attention_residue_level') ?? 'Unavailable';
+    }
     if (residueAtEOD > 0.6) return 'High';
     if (residueAtEOD > 0.3) return 'Moderate';
     return 'Low';
@@ -155,6 +235,9 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get peakStressDeltaLabel {
+    if (live) {
+      return _derived?.label('stress_peak_vs_avg_label') ?? 'Unavailable';
+    }
     final hour = peakLoadHour;
     if (hour == null || weekHistory.length < 3) return '';
     final historicPeaks = weekHistory
@@ -170,6 +253,10 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get focusBlocksLabel {
+    if (live) {
+      final mins = _derived?.count('focus_blocks_duration_minutes_today');
+      return !hasObservedMetrics || mins == null ? '—' : '${mins}m';
+    }
     if (today == null) return '--';
     try {
       final breakdown =
@@ -188,6 +275,12 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get focusBlocksDeltaLabel {
+    if (live) {
+      final d = _derived?.number('focus_blocks_pct_change_vs_last_week');
+      return _derived?.flag('focus_history_comparable') == true && d != null
+          ? '${d >= 0 ? '+' : ''}${d.toStringAsFixed(0)}% vs prior 7 days'
+          : 'Comparison unavailable';
+    }
     if (twoWeeks.length < 14) return '';
     final recent = twoWeeks.sublist(twoWeeks.length - 7);
     final older = twoWeeks.sublist(
@@ -216,6 +309,11 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get attnResidueDeltaLabel {
+    if (live) {
+      return _derived?.flag('residue_history_comparable') == true
+          ? '${_derived!.number('attention_residue_baseline_delta')?.toStringAsFixed(0) ?? '—'} pp vs prior days'
+          : 'Comparison unavailable';
+    }
     if (today == null || weekHistory.length < 3) return '';
     final curr = today!.residueAtEOD;
     final prev = weekHistory.sublist(0, weekHistory.length - 1);
@@ -231,6 +329,10 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get recoveryHoursLabel {
+    if (live) {
+      final mins = _derived?.count('recovery_duration_minutes_today');
+      return mins == null ? '—' : '${mins}m recorded';
+    }
     if (today == null) return '--';
     final recoveryFraction = (wmCapacity / 100).clamp(0.0, 1.0);
     final hours = recoveryFraction * 8.0;
@@ -241,6 +343,9 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get recoveryDeltaLabel {
+    if (live) {
+      return _derived?.label('recovery_vs_last_month_label') ?? 'Unavailable';
+    }
     if (twoWeeks.length < 14) return 'STABLE VS PREV.';
     final thisWeekWm =
         twoWeeks
@@ -261,6 +366,11 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get neuralObservation {
+    if (live) {
+      return hasObservedMetrics
+          ? 'Modeled cognitive load from available device activity. Device-hours are not simultaneous-use time. Scores are not biometric measurements.'
+          : sourceStatus;
+    }
     if (today == null) {
       return 'No data recorded yet. Start using your device — '
           'CogniTrack will begin tracking cognitive load automatically.';
@@ -280,8 +390,7 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   String get neuralObservationRefId {
-    final todayDate =
-        today?.date ?? DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final todayDate = displayDate;
     final seed = todayDate.replaceAll('-', '').hashCode.abs();
     final digits = (seed % 1000).toString().padLeft(3, '0');
     final letter = String.fromCharCode(65 + (seed ~/ 1000) % 26);
@@ -290,15 +399,20 @@ class DashboardProvider extends ChangeNotifier {
 
   // ── Weekly chart data ─────────────────────────────────────────────────────
 
-  List<double> get weeklyLoadValues =>
-      weekHistory.map((d) => d.cognitiveLoadPct).toList();
+  List<double?> get weeklyLoadValues => live
+      ? _feed?.historyLoads(7) ?? []
+      : weekHistory.map((d) => d.cognitiveLoadPct).toList();
+  List<String> get weeklyDates => live
+      ? _feed?.historyDates(7) ?? []
+      : weekHistory.map((d) => d.date).toList();
 
   double get weeklyPeak =>
-      weeklyLoadValues.isEmpty ? 0 : weeklyLoadValues.reduce(max);
+      weeklyLoadValues.whereType<double>().fold<double>(0, max);
 
   List<double> get hourlyLoadValues => todayHourlyValues;
 
   List<double> get todayHourlyValues {
+    if (live) return _derived?.hourlyLoad ?? [];
     if (today == null) return [];
     try {
       return (jsonDecode(today!.hourlyLoad) as List)
@@ -309,13 +423,20 @@ class DashboardProvider extends ChangeNotifier {
     }
   }
 
-  List<double> get monthlyLoadValues =>
-      twoWeeks.map((d) => d.cognitiveLoadPct).toList();
+  List<double?> get monthlyLoadValues => live
+      ? _feed?.historyLoads(30) ?? []
+      : twoWeeks.map((d) => d.cognitiveLoadPct).toList();
+  List<String> get monthlyDates => live
+      ? _feed?.historyDates(30) ?? []
+      : twoWeeks.map((d) => d.date).toList();
 
   double get monthlyPeak =>
-      monthlyLoadValues.isEmpty ? 0 : monthlyLoadValues.reduce(max);
+      monthlyLoadValues.whereType<double>().fold<double>(0, max);
 
   bool get isPickupsAboveAvg {
+    if (live) {
+      return _derived?.label('device_pickups_vs_avg_label') == 'Above avg';
+    }
     if (weekHistory.length < 2) return false;
     final avg =
         weekHistory.map((d) => d.totalPickups).reduce((a, b) => a + b) /
@@ -323,12 +444,16 @@ class DashboardProvider extends ChangeNotifier {
     return totalPickups > avg;
   }
 
-  String get pickupsDeltaLabel => isPickupsAboveAvg ? 'Above avg' : 'Below avg';
+  String get pickupsDeltaLabel => live
+      ? _derived?.label('device_pickups_vs_avg_label') ?? 'Unavailable'
+      : isPickupsAboveAvg
+      ? 'Above avg'
+      : 'Below avg';
 
   // ── Secondary metric grid (4 cells) ──────────────────────────────────────
 
   List<MetricCell>? get metric4 {
-    if (loading) return null;
+    if (loading || (live && !hasObservedMetrics)) return null;
     return [
       MetricCell(
         label: 'ATTN. RESIDUE',
@@ -343,7 +468,9 @@ class DashboardProvider extends ChangeNotifier {
       MetricCell(
         label: 'WM CAPACITY',
         value: '${wmCapacity.toStringAsFixed(0)}%',
-        delta: recoveryDeltaLabel,
+        delta: live
+            ? _derived?.label('working_memory_decay_level') ?? 'Unavailable'
+            : recoveryDeltaLabel,
         dotColor: wmCapacity < 40
             ? const Color(0xFFFF4444)
             : wmCapacity < 70
@@ -351,13 +478,13 @@ class DashboardProvider extends ChangeNotifier {
             : const Color(0xFF44FF88),
       ),
       MetricCell(
-        label: 'FOCUS BLOCKS',
+        label: live ? 'FOCUS DEVICE-MIN' : 'FOCUS BLOCKS',
         value: focusBlocksLabel,
         delta: focusBlocksDeltaLabel,
         dotColor: null,
       ),
       MetricCell(
-        label: 'PEAK STRESS',
+        label: live ? 'PEAK MODELED LOAD' : 'PEAK STRESS',
         value: peakStressLabel,
         delta: peakStressDeltaLabel,
         dotColor: null,

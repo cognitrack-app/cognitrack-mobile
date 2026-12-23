@@ -7,6 +7,7 @@ library;
 
 import 'dart:async';
 import 'package:fl_chart/fl_chart.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../theme/app_colors.dart';
@@ -183,45 +184,20 @@ class _DashboardScreenState extends State<DashboardScreen>
             children: [
               Row(
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Builder(builder: (ctx) {
-                        final dateStr = p.today?.date ?? 'XXXXXX';
-                        final hash = dateStr.hashCode.abs() % 0xFFFF;
-                        final idStr =
-                            '0x${hash.toRadixString(16).toUpperCase().padLeft(4, '0')}_JD';
-                        return Text('ID: $idStr',
-                            style: AppTextStyles.chipLabel
-                                .copyWith(color: AppColors.textMuted));
-                      }),
-                      const SizedBox(height: 3),
-                      Row(children: [
-                        // Pulsing live dot.
-                        // lastSyncMinutesAgo == -1 → never synced (connecting).
-                        // 0..19 → recently synced (live/green).
-                        // 20+  → stale (warn/amber).
-                        _PulseDot(
-                            color: p.lastSyncMinutesAgo < 0
-                                ? AppColors.warn
-                                : p.lastSyncMinutesAgo < 20
-                                    ? AppColors.good
-                                    : AppColors.warn),
-                        const SizedBox(width: 5),
-                        Text(
-                            p.lastSyncMinutesAgo < 0
-                                ? 'CONNECTING...'
-                                : 'LIVE TELEMETRY',
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(p.displayDate, style: AppTextStyles.chipLabel
+                            .copyWith(color: AppColors.textMuted)),
+                        const SizedBox(height: 3),
+                        Text(p.live ? p.sourceStatus : 'LOCAL DEMO',
+                            softWrap: true,
                             style: AppTextStyles.chipLabel.copyWith(
-                                color: p.lastSyncMinutesAgo < 0
-                                    ? AppColors.warn
-                                    : p.lastSyncMinutesAgo < 20
-                                        ? AppColors.good
-                                        : AppColors.warn)),
-                      ]),
-                    ],
+                                color: AppColors.textMuted)),
+                      ],
+                    ),
                   ),
-                  const Spacer(),
                   IconButton(
                     icon: Stack(children: [
                       const Icon(Icons.notifications_outlined,
@@ -257,8 +233,8 @@ class _DashboardScreenState extends State<DashboardScreen>
                       } else {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: const Text(
-                              'No new alerts — cognitive load nominal.',
+                            content: Text(
+                              p.live && !p.hasObservedMetrics ? 'Server summary unavailable.' : 'No new load alerts.',
                               style: TextStyle(color: Colors.white),
                             ),
                             backgroundColor: AppColors.surfaceHigh,
@@ -350,6 +326,7 @@ class _DashboardScreenState extends State<DashboardScreen>
               Expanded(
                 child: MorphMetricCard(
                   label: 'COG. DEBT',
+                  available: p.hasObservedMetrics,
                   value: p.cogDebtPct,
                   suffix: '%',
                   isCritical: p.isCritical,
@@ -362,6 +339,7 @@ class _DashboardScreenState extends State<DashboardScreen>
               Expanded(
                 child: MorphMetricCard(
                   label: 'SWITCHES',
+                  available: p.hasObservedMetrics,
                   value: p.totalSwitches.toDouble(),
                   suffix: '',
                   subText: p.isHighVolatility ? '⚠ High Volatility' : null,
@@ -382,13 +360,15 @@ class _DashboardScreenState extends State<DashboardScreen>
             children: [
               Expanded(
                 child: MorphMetricCard(
-                  label: 'SCREEN TIME',
+                  label: p.live ? 'DEVICE HOURS' : 'SCREEN TIME',
+                  available: p.hasDeviceHours,
+                  subText: p.live ? 'Observed device-hours, not union time' : null,
                   value: p.screenTime,
                   suffix: 'h',
                   decimals: 1,
-                  deltaLabel: p.lastSyncMinutesAgo > 0
-                      ? 'Sync: ${p.lastSyncMinutesAgo}m ago'
-                      : null,
+                  deltaLabel: p.lastSyncMinutesAgo >= 0
+                      ? '${p.live ? 'Receipt' : 'Sync'}: ${p.lastSyncMinutesAgo}m ago'
+                      : p.live ? 'Receipt unknown' : null,
                   deltaType: p.screenTimeDelta > 0
                       ? DeltaType.negative
                       : DeltaType.positive,
@@ -398,7 +378,8 @@ class _DashboardScreenState extends State<DashboardScreen>
               const SizedBox(width: AppSpacing.sectionGap),
               Expanded(
                 child: MorphMetricCard(
-                  label: 'PICKUPS',
+                  label: 'PHONE PICKUPS',
+                  available: p.hasPickups,
                   value: p.totalPickups.toDouble(),
                   suffix: '',
                   deltaLabel: p.pickupsDeltaLabel,
@@ -414,10 +395,10 @@ class _DashboardScreenState extends State<DashboardScreen>
         const SizedBox(height: AppSpacing.sectionGap),
 
         // Full-width COG DEBT PTS hero card
-        _CogDebtHeroCard(
+        if (p.hasObservedMetrics) _CogDebtHeroCard(
           p: p,
           animationDelay: const Duration(milliseconds: 320),
-        ),
+        ) else if (p.live) Text(p.sourceStatus, style: AppTextStyles.body),
       ],
     );
   }
@@ -974,12 +955,12 @@ class _ChartMorphCardState extends State<_ChartMorphCard>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const NtLabel('BIOMETRIC TELEMETRY'),
+                const NtLabel('MODELED DEVICE ACTIVITY'),
                 const SizedBox(height: 4),
                 Row(children: [
-                  Text('Weekly Pattern', style: AppTextStyles.cardTitle),
+                  Text(widget.tabIndex == 2 ? '30-day pattern' : widget.tabIndex == 1 ? '7-day pattern' : 'Today', style: AppTextStyles.cardTitle),
                   const Spacer(),
-                  if (p.weeklyLoadValues.isNotEmpty)
+                  if (p.hasObservedMetrics)
                     Row(children: [
                       Container(
                           width: 6,
@@ -1009,12 +990,12 @@ class _ChartMorphCardState extends State<_ChartMorphCard>
       0 => p.hourlyLoadValues.isEmpty
           ? _emptyChart()
           : _HourlyBarChart(values: p.hourlyLoadValues),
-      1 => p.weeklyLoadValues.isEmpty
+      1 => p.weeklyLoadValues.whereType<double>().isEmpty
           ? _emptyChart()
-          : _WeeklyChart(values: p.weeklyLoadValues, peak: p.weeklyPeak),
-      2 => p.monthlyLoadValues.isEmpty
+          : _WeeklyChart(values: p.weeklyLoadValues, dates: p.weeklyDates, peak: p.weeklyPeak),
+      2 => p.monthlyLoadValues.whereType<double>().isEmpty
           ? _emptyChart()
-          : _WeeklyChart(values: p.monthlyLoadValues, peak: p.monthlyPeak),
+          : _WeeklyChart(values: p.monthlyLoadValues, dates: p.monthlyDates, peak: p.monthlyPeak),
       _ => _emptyChart(),
     };
   }
@@ -1093,7 +1074,7 @@ class _AnimatedNeuralObsState extends State<_AnimatedNeuralObs>
             const SizedBox(height: 10),
             Text(p.neuralObservation, style: AppTextStyles.body),
             const SizedBox(height: 8),
-            Text('Ref ID: ${p.neuralObservationRefId}',
+            if (!p.live) Text('Ref ID: ${p.neuralObservationRefId}',
                 style: AppTextStyles.chipLabel
                     .copyWith(color: AppColors.textMuted)),
           ],
@@ -1103,81 +1084,22 @@ class _AnimatedNeuralObsState extends State<_AnimatedNeuralObs>
   }
 }
 
-/// Pulsing live indicator dot — subtle scale pulse, no jank.
-class _PulseDot extends StatefulWidget {
-  const _PulseDot({required this.color});
-  final Color color;
-
-  @override
-  State<_PulseDot> createState() => _PulseDotState();
-}
-
-class _PulseDotState extends State<_PulseDot>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _scale;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
-    _scale = Tween<double>(begin: 0.85, end: 1.15).animate(
-      CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _scale,
-        builder: (_, __) => Transform.scale(
-          scale: _scale.value,
-          child: Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: widget.color,
-              boxShadow: [
-                BoxShadow(
-                  color: widget.color.withValues(alpha: 0.6),
-                  blurRadius: 4,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 // ── Chart widgets (unchanged logic, kept local) ──────────────────────────────────
 
 class _WeeklyChart extends StatelessWidget {
-  const _WeeklyChart({required this.values, required this.peak});
-  final List<double> values;
+  const _WeeklyChart({required this.values, required this.peak, required this.dates});
+  final List<double?> values;
+  final List<String> dates;
   final double peak;
 
   @override
   Widget build(BuildContext context) {
-    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    // Compute today's index dynamically: DateTime.monday==1 … sunday==7 → 0-based
-    final todayIndex = (DateTime.now().weekday - 1).clamp(0, 6);
+    final days = dates.map((d) => DateFormat(dates.length > 7 ? 'd MMM' : 'EEE').format(DateTime.parse(d))).toList();
+    final todayIndex = days.length - 1;
     final spots = values
         .asMap()
         .entries
-        .map((e) => FlSpot(e.key.toDouble(), e.value))
+        .map((e) => e.value == null ? FlSpot.nullSpot : FlSpot(e.key.toDouble(), e.value!))
         .toList();
     return SizedBox(
       height: 120,
@@ -1193,7 +1115,7 @@ class _WeeklyChart extends StatelessWidget {
                 reservedSize: 30, // increased from 22 to fit dot below label
                 getTitlesWidget: (val, _) {
                   final i = val.toInt();
-                  if (i < 0 || i >= days.length) {
+                  if (i < 0 || i >= days.length || (days.length > 7 && i % 7 != 0 && i != todayIndex)) {
                     return const SizedBox.shrink();
                   }
                   final isToday = i == todayIndex;
@@ -1236,6 +1158,8 @@ class _WeeklyChart extends StatelessWidget {
             rightTitles:
                 const AxisTitles(sideTitles: SideTitles(showTitles: false)),
           ),
+          minX: 0,
+          maxX: (values.length - 1).clamp(1, 29).toDouble(),
           minY: 0,
           maxY: 100,
           lineBarsData: [
@@ -1247,7 +1171,7 @@ class _WeeklyChart extends StatelessWidget {
               barWidth: 2,
               dotData: FlDotData(
                 getDotPainter: (spot, _, __, ___) => FlDotCirclePainter(
-                  radius: spot.y >= peak ? 5 : 0,
+                  radius: spot.y >= peak ? 5 : 2,
                   color: AppColors.red,
                   strokeColor: AppColors.red.withValues(alpha: 0.3),
                   strokeWidth: 8,

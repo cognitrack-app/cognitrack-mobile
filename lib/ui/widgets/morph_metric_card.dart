@@ -22,6 +22,7 @@ class MorphMetricCard extends StatefulWidget {
     required this.value,
     required this.suffix,
     this.decimals = 0,
+    this.available = true,
     this.deltaLabel,
     this.deltaType = DeltaType.neutral,
     this.glowColor,
@@ -36,6 +37,7 @@ class MorphMetricCard extends StatefulWidget {
   final double value;
   final String suffix;
   final int decimals;
+  final bool available;
   final String? deltaLabel;
   final DeltaType deltaType;
   final Color? glowColor;
@@ -102,7 +104,9 @@ class _MorphMetricCardState extends State<MorphMetricCard> {
             ],
           ),
           const SizedBox(height: 6),
-          AnimatedMetricValue(
+          if (!widget.available)
+            Text('—', style: AppTextStyles.display)
+          else AnimatedMetricValue(
             value: widget.value,
             suffix: widget.suffix,
             decimals: widget.decimals,
@@ -118,7 +122,7 @@ class _MorphMetricCardState extends State<MorphMetricCard> {
             const SizedBox(height: 2),
             Text(widget.subText!, style: AppTextStyles.deltaLabel),
           ],
-          if (widget.deltaLabel != null) ...[
+          if (widget.available && widget.deltaLabel != null) ...[
             const SizedBox(height: 4),
             DeltaBadge(widget.deltaLabel!, type: widget.deltaType),
           ],

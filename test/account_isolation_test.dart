@@ -479,7 +479,7 @@ void main() {
         throwsStateError,
       );
       expect(await client.getUserConfig(), isNull);
-      expect(await client.streamDerivedMetrics('2025-01-01').first, isNull);
+      expect((await client.streamDerivedDay('2025-01-01').first).data, isNull);
       auth.currentUser = FakeUser('A');
       session.revoke();
       await expectLater(
@@ -658,6 +658,7 @@ void main() {
       expect(firestore.writtenData, {
         'userId': 'A',
         'date': p.date,
+        'updatedAt': isA<FieldValue>(),
         // Legacy mirror retained for backward compatibility…
         'phoneMetrics': p.toFirestore(),
         // …plus the Phase 3D.5 device-scoped authoritative entry. Each
@@ -670,6 +671,7 @@ void main() {
         unorderedEquals([
           FieldPath(const ['userId']),
           FieldPath(const ['date']),
+          FieldPath(const ['updatedAt']),
           FieldPath(const ['phoneMetrics']),
           FieldPath(const ['phoneMetricsByDevice', 'device-A']),
         ]),
