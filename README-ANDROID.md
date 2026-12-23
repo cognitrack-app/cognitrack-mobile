@@ -1,41 +1,10 @@
-# CogniTrack — Android Installation & User Guide
+# CogniTrack — Android installation and user guide
 
-CogniTrack on Android is your **main dashboard** for visualising cognitive load, context-switch velocity, pickup counts, and recovery quality. It also runs a background tracking service that monitors your app usage throughout the day — no extra steps required once set up.
-
-> **Production Status: ✅ READY FOR PRODUCTION** — Full automatic tracking, offline sync, ProGuard/R8 configured, all critical bugs fixed.
-
----
-
-## Production Readiness Summary
-
-| Area | Status | Details |
-|------|--------|---------|
-| **App Usage Tracking** | ✅ Ready | UsageStatsManager via ForegroundService (Kotlin) |
-| **Screen On / Pickups** | ✅ Ready | BroadcastReceiver (`ACTION_USER_PRESENT`) |
-| **Background Sync** | ✅ Ready | 15-min periodic + connectivity restore |
-| **Offline Queue** | ✅ Ready | SQLite + exponential backoff (30s→240s, 4 retries) |
-| **Device ID** | ✅ Ready | `ANDROID_ID` SHA-256 |
-| **Break Extraction** | ✅ Ready | 5-min minimum, IDLE/STRUCTURED/SLEEP |
-| **Cross-Device Multiplier** | ✅ Ready | 2.2× on phone↔desktop switch |
-| **ProGuard / R8** | ✅ Ready | `proguard-rules.pro` with keep rules |
-| **Event Buffer** | ✅ Fixed | 10K entry FIFO cap (no unbounded growth) |
-| **Query Batching** | ✅ Fixed | 4-hour chunks avoid 10s timeout |
-| **Poll Interval** | ✅ Configurable | 30s default via SharedPreferences |
-| **Launcher Exclusion** | ✅ DRY | Shared `ExcludedPackages.kt` |
-
----
+**Release status** — Physical device verification is pending. See [Phase 3C verification](PHASE_3C_VERIFICATION.md) for the automated evidence and staging checks.
 
 ## Requirements
 
-| Requirement | Minimum Version |
-|---|---|
-| Android OS | Android 8.0 (Oreo, API 26) or later |
-| Flutter SDK | 3.19 or later — [flutter.dev/docs/get-started/install](https://flutter.dev/docs/get-started/install) |
-| Android Studio | Hedgehog (2023.1) or later, OR VS Code with Flutter extension |
-| Java (JDK) | 17 (bundled with Android Studio) |
-| CogniTrack account | Sign up at [cognitrack-dcede.firebaseapp.com](https://cognitrack-dcede.firebaseapp.com) |
-
----
+Use Flutter 3.38.4 or newer with Dart 3.11 or newer in the 3.x series. Validation used Flutter 3.41.7, JDK 21 and Android compile SDK 36. The debug APK declares API 24 as the minimum. Device behavior varies by Android version. Set up a staging project as described in the [mobile build guide](README.md).
 
 ## Installation (Developer / Sideload)
 
@@ -51,8 +20,8 @@ CogniTrack on Android is your **main dashboard** for visualising cognitive load,
 ### Step 2 — Clone the repository
 
 ```bash
-git clone https://github.com/cognitrack-app/cognitrack.git
-cd cognitrack/cognitrack-mobile
+git clone https://github.com/cognitrack-app/cognitrack-mobile.git
+cd cognitrack-mobile
 ```
 
 ### Step 3 — Get Flutter dependencies
@@ -76,18 +45,18 @@ flutter pub get
 ### Step 5 — Run the app
 
 ```bash
-flutter run
+flutter run --flavor live -t lib/main_live.dart
 ```
 
-The app will build and install on your phone automatically. First build takes 2–4 minutes.
+For the offline demo, use `flutter run --flavor demo -t lib/main_demo.dart`. The demo does not collect usage events.
 
 ### Step 6 — Build a release APK (optional)
 
 ```bash
-flutter build apk --release
+flutter build apk --release --flavor live -t lib/main_live.dart
 ```
 
-The APK will be at `build/app/outputs/flutter-apk/app-release.apk`. Transfer it to your phone and install it (you may need to enable **Install unknown apps** for your file manager in phone settings).
+The APK will be at `build/app/outputs/flutter-apk/app-live-release.apk`. Transfer it to your phone and install it (you may need to enable **Install unknown apps** for your file manager in phone settings).
 
 ---
 
@@ -98,8 +67,6 @@ The APK will be at `build/app/outputs/flutter-apk/app-release.apk`. Transfer it 
 1. Open CogniTrack on your phone.
 2. On the sign-in screen, enter your **CogniTrack account email and password**.
 3. Tap **Sign In**.
-
-> Don’t have an account? Register at [cognitrack-dcede.firebaseapp.com](https://cognitrack-dcede.firebaseapp.com)
 
 ### 2. Grant Usage Access (Critical)
 
@@ -113,17 +80,13 @@ This is the most important permission. Without it, CogniTrack cannot see which a
 
 > **Why this permission?** Android restricts which apps can read app usage data. This permission is required for the app to know you switched from Chrome to YouTube, for example. CogniTrack never uploads raw app names — only aggregated metrics.
 
-### 3. Allow Notifications (Android 13+)
+### 3. Notifications
 
-When prompted, allow CogniTrack to send notifications. This is required for the **persistent foreground service notification** (the small "Monitoring focus quality" notification) that keeps tracking alive when the app is in the background.
+Enable notifications to see the tracking notification where supported. Reopen the app after reboot, process termination or service timeout and check Usage Access.
 
-> This notification cannot be dismissed while tracking is active — this is an Android requirement for background services. You can set it to **Silent** in your notification settings so it doesn’t make sounds.
+## Daily usage
 
----
-
-## Daily Usage
-
-CogniTrack runs automatically in the background once set up. You don’t need to open it for tracking to work. Open it when you want to review your metrics.
+The cognitive scores are estimates derived from observed behavior. Gaps in capture can affect totals. A phone lock alone cannot establish recovery or what you did on another device.
 
 ### Dashboard Screen
 
@@ -137,7 +100,7 @@ The main screen shows today’s cognitive snapshot:
 - **Peak Load Hour** — the hour today with highest cognitive demand
 - **Neural Observation** — AI-generated recommendation based on your current state
 
-**Pull down** on the Dashboard to force a sync with the desktop agent.
+Pull down on the Dashboard to request a refresh. The desktop agent needs to have published its metrics for them to be available.
 
 ### Analytics Screen
 
@@ -166,50 +129,14 @@ Follow the breathing orb animation: expand on INHALE, contract on EXHALE.
 
 ---
 
-## Background Tracking
+## Background tracking
 
-CogniTrack uses a **Foreground Service** that stays alive even when you lock your screen or switch to another app. This is what keeps tracking accurate.
+The live Android app normally polls every 30 seconds. One app session can span several polls. The first observed app is a baseline. A transition to another tracked app counts once. Reopening the same app, switching activities inside it, visiting a known launcher, and returning from lock start or continue a baseline. Android browser tabs are outside this capture source.
 
-- The service polls app usage every **60 seconds**
-- After reboot, it restarts automatically — no action needed
-- If Android kills the service to save battery, it will restart itself (`START_STICKY`)
+Foreground service timeouts, permission changes and process death can interrupt capture. Reopen the app and verify Usage Access. Revoke Usage Access in Android settings to stop tracking.
 
-**To disable tracking temporarily:**
-- Go to **Settings → Apps → CogniTrack → Force Stop**
+## Sync and privacy
 
-**To permanently disable:**
-- Revoke Usage Access in **Settings → Usage Access**
+Use the same account on desktop and phone. Local usage records feed the daily phone summary, including aggregate category times, hourly switch counts, pickup counts and break intervals. The upload excludes individual package and activity names. Pending writes retry while the app can run. Check the last successful sync and the correct account if metrics look stale.
 
----
-
-## Syncing with Desktop
-
-CogniTrack mobile syncs with the desktop agent (macOS/Windows) through Firestore:
-
-1. Sign in with the **same account** on desktop and mobile
-2. Desktop computes and uploads hourly batch metrics
-3. Mobile fetches and displays them within 15 minutes
-4. Pull-to-refresh on Dashboard forces an immediate sync
-
----
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| Dashboard shows all zeros | Grant Usage Access (see First Launch Step 2 above) |
-| Tracking stopped after reboot | Should auto-restart via BootReceiver. If not, open the app once to re-trigger |
-| "Monitoring focus quality" notification missing | Go to Settings → Apps → CogniTrack → Notifications → enable all |
-| Data not syncing to desktop | Check you are signed in with the same account on both. Check internet connection |
-| App crashes on launch | Run `flutter run` via USB and check the debug console for errors |
-| Battery drain | CogniTrack is designed to be low-impact (polls every 60s only). If drain is high, check if another process is interfering |
-| `flutter doctor` shows Android SDK issues | Open Android Studio → SDK Manager and install **Android 14 SDK Platform** |
-
----
-
-## Data & Privacy
-
-- Raw usage events are stored **locally** in SQLite on your phone
-- Only computed daily metrics are uploaded to Firestore (no individual app names)
-- Pickup counts (phone unlocks) are stored in SharedPreferences and reset at midnight
-- All data is tied to your Firebase account — delete it anytime via Firebase Console
+Unlock broadcasts are a pickup proxy. Activity records use account-scoped SQLite with a seven-day raw-event cleanup at database open. The native buffer has a separate lifetime and cannot be replayed automatically across grants. See the [verification report](PHASE_3C_VERIFICATION.md) for limitations.
