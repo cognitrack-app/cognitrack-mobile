@@ -103,96 +103,23 @@ await MethodChannel('com.cognitrack/device_activity')
 
 ---
 
-## 3. NotificationServiceExtension (Screen-On Detection)
+## 3. NotificationServiceExtension — REMOVED (Phase 3D)
 
-### 3.1 Create Extension Target
+The notification-based screen-on detection proxy was **removed** in Phase 3D
+(`ios/CogniTrackNotificationExtension/` deleted from the repository). Reasons:
 
-1. File → New → Target...
-2. Choose **Notification Service Extension**
-3. **Product Name**: `CogniTrackNotificationExtension`
-4. **Language**: Swift
-5. **Embed in Application**: Runner
-6. Click **Finish**
+- Silent local notifications do not fire on screen unlock; they fire on the
+  system's schedule, so treating their delivery as a "screen on" event produced
+  fabricated pickup data.
+- The Dart-side reader (`lib/platform/ios/screen_event_reader.dart`) used
+  macOS-style App Group paths that do not exist in the iOS sandbox and
+  re-emitted previously read events on every poll.
+- The extension was never wired into `Runner.xcodeproj` as a build target.
 
-### 3.2 Configure Extension Capabilities
+Pickup counts on iOS must come from Apple's Screen Time data
+(`ActivitySegment.firstPickup` / `ApplicationActivity.numberOfPickups`;
+cross-device export requires iOS 26.4+), not notification timing.
 
-Select **CogniTrackNotificationExtension** target → **Signing & Capabilities**:
-
-1. **+ Capability** → **App Groups** → Check `group.cognitrack`
-
-### 3.3 Info.plist Configuration
-
-```xml
-<key>NSExtension</key>
-<dict>
-    <key>NSExtensionPointIdentifier</key>
-    <string>com.apple.usernotifications.service</string>
-    <key>NSExtensionPrincipalClass</key>
-    <string>$(PRODUCT_MODULE_NAME).NotificationService</string>
-</dict>
-```
-
-### 3.4 Schedule Silent Screen-On Notification
-
-In the main app, schedule a silent local notification that fires when the device unlocks:
-
-```swift
-import UserNotifications
-
-func scheduleScreenOnDetection() {
-    let content = UNMutableNotificationContent()
-    content.title = ""
-    content.body = ""
-    content.sound = nil
-    content.categoryIdentifier = "cognitrack.screen"
-    content.threadIdentifier = "cognitrack.screen"
-    
-    // Silent notification - no alert, sound, or badge
-    content.badge = 0
-    content.sound = nil
-    
-    // Trigger on device unlock (requires iOS 15+)
-    // Note: There's no direct "screen on" trigger. Best approximation:
-    // Use a repeating notification with a short interval, or rely on
-    // applicationDidBecomeActive in AppDelegate for foreground detection.
-    
-    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: true)
-    let request = UNNotificationRequest(
-        identifier: "cognitrack.screen.detection",
-        content: content,
-        trigger: trigger
-    )
-    
-    UNUserNotificationCenter.current().add(request) { error in
-        if let error = error {
-            print("[CogniTrack] Failed to schedule screen detection: \(error)")
-        }
-    }
-}
-```
-
-**Note**: iOS doesn't provide a direct "screen on" broadcast. The Notification Service Extension
-approach works when a notification is delivered. For true screen-on detection, you would need:
-- A silent push notification from your server on device wake (requires backend)
-- OR rely on `applicationDidBecomeActive` in `AppDelegate` for foreground detection
-
-### 3.5 Alternative: Use AppDelegate for Foreground Detection
-
-Since iOS 13+, `applicationDidBecomeActive` fires when the app comes to foreground
-(including from locked screen). This is already implemented in `AppDelegate.swift`:
-
-```swift
-override func applicationDidBecomeActive(_ application: UIApplication) {
-    super.applicationDidBecomeActive(application)
-    // ForegroundSync Dart observer handles sync trigger
-    scheduleBackgroundSync()
-}
-```
-
-The Dart `ForegroundSync` observer (`lib/platform/ios/foreground_sync.dart`) listens for
-`AppLifecycleState.resumed` which fires on unlock/foreground.
-
----
 
 ## 4. Family Controls Authorization (Required for DeviceActivity)
 
@@ -309,7 +236,6 @@ All targets (Runner, CogniTrackMonitorExtension, CogniTrackNotificationExtension
 | Family Controls auth | Request authorization in app → Settings → Screen Time | ✅ Authorization granted |
 | DeviceActivity schedule | Schedule daily monitoring → wait 24h | ✅ Events written to App Group |
 | Monitor extension | Reboot device → open app → check events | ✅ Events captured during reboot |
-| Notification extension | Lock/unlock device → open app → check screen_events.json | ✅ Screen events recorded |
 | Background sync | App in background 15+ min → unlock | ✅ BGAppRefresh fires, sync runs |
 
 ---
@@ -320,7 +246,7 @@ All targets (Runner, CogniTrackMonitorExtension, CogniTrackNotificationExtension
 |-------|-------|-----|
 | "App Group not found" | Provisioning profile doesn't include App Group | Re-download profiles, ensure all targets use same team |
 | DeviceActivity not firing | Family Controls not authorized | Request authorization before scheduling |
-| Extension not launching | NSExtensionPointIdentifier wrong | Verify `com.apple.deviceactivity.monitor` / `com.apple.usernotifications.service` |
+| Extension not launching | NSExtensionPointIdentifier wrong | Verify `com.apple.deviceactivity.monitor` |
 | No events in App Group | Extension can't write | Check container URL, ensure App Group enabled on all targets |
 | "Family Controls not available" | iOS < 16 or not supervised | DeviceActivity requires iOS 16+ |
 
@@ -331,21 +257,20 @@ All targets (Runner, CogniTrackMonitorExtension, CogniTrackNotificationExtension
 | File | Purpose |
 |------|---------|
 | `ios/CogniTrackMonitorExtension/DeviceActivityMonitorExtension.swift` | DeviceActivity monitor implementation |
-| `ios/CogniTrackNotificationExtension/NotificationService.swift` | Notification Service Extension |
+| `ios/Runner/ScreenTimeAuthorization.swift` | Screen Time authorization probe (Phase 3D) |
 | `ios/Runner/AppDelegate.swift` | BGAppRefresh scheduling, foreground sync |
-| `lib/platform/ios/foreground_sync.dart` | Dart foreground sync observer |
-| `lib/platform/ios/screen_event_reader.dart` | Dart screen event reader (App Group) |
-| `lib/platform/ios/manual_session_logger.dart` | Manual iOS logging fallback |
+| `lib/platform/ios/screen_time_authorization.dart` | Dart bridge for the authorization probe |
+| `lib/platform/ios/manual_session_logger.dart` | Manual iOS logging (stored separately from auto metrics) |
 
 ---
 
 ## 10. Next Steps (Phase 5)
 
-1. ✅ Create extension targets in Xcode
-2. ✅ Configure App Groups & Family Controls
-3. ✅ Implement DeviceActivityMonitorExtension
-4. ✅ Implement NotificationServiceExtension
+1. 🔄 Create extension targets in Xcode (the monitor extension source exists but is NOT wired into `Runner.xcodeproj`)
+2. 🔄 Configure App Groups & Family Controls (entitlements file exists but is not assigned in build settings)
+3. ✅ Implement DeviceActivityMonitorExtension (source only; see removal note in §3 for the notification proxy)
+4. ✅ Assign `Runner.entitlements` via `CODE_SIGN_ENTITLEMENTS` in Xcode build settings
 5. 🔄 Add Flutter MethodChannel for authorization + scheduling
-6. 🔄 Integrate screen_event_reader into SyncEngine
+6. 🔄 Wire Screen Time export ingestion (iOS 26.4+ eligible devices) into SyncEngine
 7. 🔄 End-to-end test on physical device (simulator doesn't support DeviceActivity)
 8. 🔄 Ship to TestFlight for beta testing

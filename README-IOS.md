@@ -2,7 +2,7 @@
 
 CogniTrack on iOS is your **dashboard and manual session logger** for tracking cognitive load and focus quality. Unlike Android, iOS does not allow third-party apps to read system-wide app usage data, so CogniTrack on iOS focuses on **manual focus session logging** via the Sanctuary screen, combined with data synced from your desktop agent (macOS/Windows).
 
-> **Production Status: 🟡 CODE COMPLETE — REQUIRES XCODE CONFIGURATION** — All Dart/engine layers done. DeviceActivity + Notification Service Extensions implemented in Swift. Requires Xcode target creation + App Group provisioning (see `DEVICE_ACTIVITY_SETUP.md`). Once configured, iOS achieves full parity with Android.
+> **Production Status: 🟡 PARTIAL — REQUIRES XCODE CONFIGURATION AND A PHYSICAL DEVICE** — Dart/engine layers are done. The DeviceActivity monitor extension exists as Swift source but is **not** wired into `Runner.xcodeproj`, and its entitlements file is not assigned in build settings (see `DEVICE_ACTIVITY_SETUP.md`). iOS does **not** achieve full parity with Android: Apple's Screen Time APIs expose aggregates (durations, pickups, categories), not the per-switch event stream Android's UsageStats provides. Automated Screen Time ingestion on eligible devices requires iOS 26.4+ with Apple's data-export entitlement (Phase 3D). Until then iOS tracks via manual session logging plus data synced from your desktop agent.
 
 ---
 
@@ -12,12 +12,13 @@ CogniTrack on iOS is your **dashboard and manual session logger** for tracking c
 |------|--------|---------|
 | **Cognitive Engine** | ✅ Ready | Dart port of TS engine — 100% parity |
 | **Sync Engine** | ✅ Ready | 15-min batch, offline queue, backoff |
-| **Manual Session Logging** | ✅ Ready | Sanctuary screen with distinct appIds |
+| **Manual Session Logging** | ✅ Ready | Stored in a dedicated `manual_sessions` table — never mixed into auto-measured cognitive metrics (Phase 3D) |
 | **Device ID** | ✅ Ready | `identifierForVendor` → Keychain + App Group fallback |
 | **Break Extraction** | ✅ Ready | 5-min minimum, IDLE/STRUCTURED/SLEEP |
 | **Cross-Device Multiplier** | ✅ Ready | 2.2× on phone↔desktop switch |
-| **DeviceActivity Monitor** | 🟡 Implemented | `DeviceActivityMonitorExtension.swift` — needs Xcode target |
-| **Screen-On Detection** | 🟡 Implemented | `NotificationService.swift` — needs Xcode target |
+| **DeviceActivity Monitor** | 🟡 Source only | `DeviceActivityMonitorExtension.swift` — needs Xcode target; not yet wired |
+| **Screen-On Detection** | ❌ Removed | The notification-based proxy was fabricated data (silent notifications don't fire on unlock) — deleted in Phase 3D |
+| **Screen Time Authorization Probe** | ✅ Implemented | `ScreenTimeAuthorization.swift` reports the real authorization state (iOS 26.4 export availability included) |
 | **App Group Sync** | 🟡 Ready | `group.cognitrack` — needs provisioning |
 | **Family Controls** | 🟡 Required | Authorization before scheduling |
 | **Background Sync (BGAppRefresh)** | ✅ Ready | 15-min trigger in `AppDelegate.swift` |
@@ -27,16 +28,16 @@ CogniTrack on iOS is your **dashboard and manual session logger** for tracking c
 
 ## Required Xcode Configuration (Phase 5)
 
-Before iOS can achieve full automatic tracking parity with Android, complete these steps (detailed in `DEVICE_ACTIVITY_SETUP.md`):
+Before iOS can perform any automatic tracking, complete these steps (detailed in `DEVICE_ACTIVITY_SETUP.md`):
 
 1. **Create App Group** `group.cognitrack` in Apple Developer Portal
 2. **Add Device Activity Monitor Extension** target with Family Controls capability
-3. **Add Notification Service Extension** target
-4. **Enable App Group** on all 3 targets (Runner + 2 extensions)
+3. **Assign `Runner.entitlements`** via `CODE_SIGN_ENTITLEMENTS` in the Runner build settings (the file exists but is currently unassigned)
+4. **Enable App Group** on all targets that need it
 5. **Download updated provisioning profiles**
 6. **Test on physical device** (simulator lacks DeviceActivity)
 
-After these steps, iOS will have full automated Screen Time tracking parity with Android.
+Even after these steps, iOS will **not** match Android: Apple exposes aggregate Screen Time data (app durations, pickups, categories, hourly segments), not the per-switch event stream the cognitive engine uses for switch velocity and attention residue on Android. Automated ingestion additionally requires iOS 26.4+ with Apple's Screen Time data-export entitlement and an eligible (EU) Apple Account. Aggregates must never be converted into invented switch events.
 
 ---
 
