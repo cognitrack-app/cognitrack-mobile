@@ -8,6 +8,40 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../cognitive_engine/models.dart';
 import '../account/account_session.dart';
 
+/// Firestore document field keys may not contain `.`, `/`, `[`, or `]`.
+/// Device IDs are 64-char SHA-256 hex in production, but installation IDs
+/// can be test/placeholder values — sanitise defensively so a write can
+/// never fail on key syntax. Readers iterate the map, so the sanitised
+/// form is stable.
+String sanitizeFirestoreKey(String raw) =>
+    raw.replaceAll(RegExp(r'[./\[\]]'), '_');
+
+/// Pure builder for the session-document write map (testable without
+/// Firebase). See [FirestoreClient.writePhoneMetrics] for the schema.
+Map<String, dynamic> buildPhoneMetricsWrite(
+  String uid,
+  PhoneSyncPayload payload,
+) {
+  final firestoreMap = payload.toFirestore();
+  return {
+    // MEDIUM-3 FIX: always write the root 'date' field so the session
+    // document is self-describing. Without this, when the phone is the
+    // first agent to write for a day, the document has no root 'date'
+    // field, causing computeDerivedDayMetrics() to emit date=undefined
+    // into the DerivedDayMetrics document.
+    // Rules require the authenticated UID on first document creation.
+    'userId': uid,
+    'date': payload.date,
+    // Legacy mirror — newest writer wins here by design; the authoritative
+    // per-device data lives in phoneMetricsByDevice.
+    'phoneMetrics': firestoreMap,
+    // Device-scoped authoritative summaries (Phase 3D.5).
+    'phoneMetricsByDevice': {
+      sanitizeFirestoreKey(payload.deviceId): firestoreMap,
+    },
+  };
+}
+
 class FirestoreClient {
   final FirebaseFirestore? _firestore;
   final FirebaseAuth? _auth;
@@ -47,7 +81,17 @@ class FirestoreClient {
   // ── Session writes ─────────────────────────────────────────────────────────
 
   /// Write PhoneSyncPayload to users/{uid}/sessions/{date}.
-  /// Merges into the existing session document (preserves desktopSessions).
+  /// Merges into the existing session document (preserves desktopSessions
+  /// and other devices' entries).
+  ///
+  /// Phase 3D.5 (mobile side): writes BOTH the legacy `phoneMetrics` field
+  /// (backward compatibility for existing readers — desktop tray popover,
+  /// pre-migration Cloud Function documents) AND the device-scoped
+  /// `phoneMetricsByDevice.{installationId}` map. Each installation writes
+  /// only its own key, so two phones under the same account can no longer
+  /// overwrite each other's daily summary. Core readers prefer the map and
+  /// fall back to `phoneMetrics` for documents written before migration
+  /// (see the coordinated cognitrack PR, repair/p03d-sync-schema).
   Future<void> writePhoneMetrics(PhoneSyncPayload payload) async {
     final uid = _requireOwner(payload.deviceId);
 
@@ -56,17 +100,10 @@ class FirestoreClient {
         .doc(uid)
         .collection('sessions')
         .doc(payload.date)
-        .set({
-          // MEDIUM-3 FIX: always write the root 'date' field so the session
-          // document is self-describing. Without this, when the phone is the
-          // first agent to write for a day, the document has no root 'date'
-          // field, causing computeDerivedDayMetrics() to emit date=undefined
-          // into the DerivedDayMetrics document.
-          // Rules require the authenticated UID on first document creation.
-          'userId': uid,
-          'date': payload.date,
-          'phoneMetrics': payload.toFirestore(),
-        }, SetOptions(merge: true));
+        .set(
+          buildPhoneMetricsWrite(uid, payload),
+          SetOptions(merge: true),
+        );
   }
 
   // ── Device registration ────────────────────────────────────────────────────

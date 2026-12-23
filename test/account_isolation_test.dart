@@ -592,7 +592,12 @@ void main() {
       expect(firestore.writtenData, {
         'userId': 'A',
         'date': p.date,
+        // Legacy mirror retained for backward compatibility…
         'phoneMetrics': p.toFirestore(),
+        // …plus the Phase 3D.5 device-scoped authoritative entry. Each
+        // installation writes only its own key, so two phones on one
+        // account no longer overwrite each other's summary.
+        'phoneMetricsByDevice': {'device-A': p.toFirestore()},
       });
       expect(firestore.writtenOptions?.merge, isTrue);
     },
