@@ -1,170 +1,73 @@
-# CogniTrack iOS — DeviceActivity & App Group Setup Guide
+# iOS DeviceActivity & App Group Setup Guide
 
-This document describes the Xcode configuration required to enable automated Screen Time
-tracking on iOS via the DeviceActivity framework and Notification Service Extension.
+Manual Xcode and Apple Developer Portal configuration required to wire `DeviceActivity` monitoring on iOS.
 
----
+> **Current repo state:** `ios/Runner/Runner.entitlements` and `ios/CogniTrackMonitorExtension/DeviceActivityMonitorExtension.swift` exist on disk, but **neither** is wired into `ios/Runner.xcodeproj/project.pbxproj`. Steps involving Apple Developer Portal, provisioning profiles, and physical iOS devices are external manual prerequisites.
+
+## Target & Entitlement Layout
+
+```mermaid
+flowchart LR
+  subgraph Portal["Apple Developer Portal (manual)"]
+    AG["App Group: group.cognitrack"]
+    FC["Family Controls Entitlement"]
+  end
+
+  subgraph Xcode["Runner.xcodeproj"]
+    R["Runner (iOS 15.0) — entitlements UNASSIGNED"]
+    M["CogniTrackMonitorExtension (iOS 16.0+) — target NOT CREATED"]
+  end
+
+  AG -.-> R
+  AG -.-> M
+  FC -.-> R
+  FC -.-> M
+  M -->|"atomic UserDefaults writes"| AG
+```
 
 ## Prerequisites
 
-- Xcode 15+
-- iOS 16+ deployment target (DeviceActivity requires iOS 16+)
-- Apple Developer Account (for App Groups, Family Controls entitlement)
+- macOS with Xcode & CocoaPods (`Runner` and `ios/Podfile` target **iOS 15.0**; `DeviceActivity` requires **iOS 16.0+**; `DeviceActivityData.activityData` export requires **iOS 26.4+**)
+- Paid Apple Developer Account (required for App Groups & Family Controls)
+- Physical iPhone (Simulator does not support `DeviceActivity`)
 
----
+## 1. App Group (Apple Developer Portal + Xcode)
 
-## 1. App Group Configuration
+1. In Apple Developer Console (**Identifiers → App Groups**), create `group.cognitrack`.
+2. Regenerate/download provisioning profiles for both targets.
+3. In `ios/Runner.xcworkspace`, enable **App Groups** → `group.cognitrack` on:
+   - `Runner`
+   - `CogniTrackMonitorExtension` (once created in §2)
 
-### 1.1 Create App Group in Developer Portal
+## 2. Create `CogniTrackMonitorExtension` Target
 
-1. Go to [Apple Developer Console](https://developer.apple.com/account/resources/identifiers/list)
-2. Navigate to **Identifiers** → **App Groups**
-3. Click **+** to create new App Group:
-   - **Name**: `CogniTrack Shared Data`
-   - **Identifier**: `group.cognitrack`
-4. Save and download updated provisioning profiles.
+The Swift implementation already exists at `ios/CogniTrackMonitorExtension/DeviceActivityMonitorExtension.swift` (with immediate atomic writes — no dropping throttle).
 
-### 1.2 Enable App Group in Xcode (Runner Target)
+1. **File → New → Target… → Device Activity Monitor Extension**
+2. Product Name: `CogniTrackMonitorExtension`, Language: Swift, Embed in: `Runner`.
+3. Replace the generated template with the existing source and entitlements files in `ios/CogniTrackMonitorExtension/`.
+4. Set **iOS Deployment Target** to `16.0+`.
+5. Under **Signing & Capabilities**, add:
+   - **App Groups** → `group.cognitrack`
+   - **Family Controls** (`com.apple.developer.family-controls`)
+6. Verify the extension `Info.plist` declares:
+   ```xml
+   <key>NSExtension</key>
+   <dict>
+     <key>NSExtensionPointIdentifier</key>
+     <string>com.apple.deviceactivity.monitor</string>
+     <key>NSExtensionPrincipalClass</key>
+     <string>$(PRODUCT_MODULE_NAME).DeviceActivityMonitorExtension</string>
+   </dict>
+   ```
 
-1. Open `ios/Runner.xcworkspace` in Xcode
-2. Select **Runner** target → **Signing & Capabilities**
-3. Click **+ Capability** → **App Groups**
-4. Check `group.cognitrack`
-5. Repeat for **CogniTrackMonitorExtension** and **CogniTrackNotificationExtension** targets.
+> **API constraint:** `DeviceActivityMonitor` callbacks expose interval boundaries, not continuous per-app switch streams or durations (`duration` stays `0` and `applicationToken` stays `nil` by design). Do not synthesize switch events from monitor callbacks.
 
----
+## 3. Assign `Runner.entitlements`
 
-## 2. DeviceActivityMonitorExtension (Automated Screen Time Tracking)
-
-### 2.1 Create Extension Target
-
-1. File → New → Target...
-2. Choose **Device Activity Monitor Extension**
-3. **Product Name**: `CogniTrackMonitorExtension`
-4. **Language**: Swift
-5. **Embed in Application**: Runner
-6. Click **Finish**
-
-### 2.2 Configure Extension Capabilities
-
-Select **CogniTrackMonitorExtension** target → **Signing & Capabilities**:
-
-1. **+ Capability** → **App Groups** → Check `group.cognitrack`
-2. **+ Capability** → **Family Controls** (required for DeviceActivity)
-   - This adds `com.apple.developer.family-controls` entitlement
-
-### 2.3 Info.plist Configuration
-
-The extension target's `Info.plist` must include:
+`ios/Runner/Runner.entitlements` already contains:
 
 ```xml
-<key>NSExtension</key>
-<dict>
-    <key>NSExtensionPointIdentifier</key>
-    <string>com.apple.deviceactivity.monitor</string>
-    <key>NSExtensionPrincipalClass</key>
-    <string>$(PRODUCT_MODULE_NAME).DeviceActivityMonitorExtension</string>
-</dict>
-```
-
-### 2.4 Schedule DeviceActivity in Main App
-
-In `AppDelegate.swift` (or via Flutter MethodChannel), schedule the monitoring:
-
-```swift
-import DeviceActivity
-
-func scheduleDeviceActivityMonitoring() {
-    let center = DeviceActivityCenter()
-    let schedule = DeviceActivitySchedule(
-        intervalStart: DateComponents(hour: 0, minute: 0),
-        intervalEnd: DateComponents(hour: 23, minute: 59),
-        repeats: true
-    )
-    
-    let activityName = DeviceActivityName("cognitrack.daily")
-    
-    do {
-        try center.startMonitoring(activityName, during: schedule)
-        print("[CogniTrack] DeviceActivity monitoring scheduled")
-    } catch {
-        print("[CogniTrack] Failed to schedule DeviceActivity: \(error)")
-    }
-}
-```
-
-Call this from Flutter after permissions are granted:
-
-```dart
-// In Flutter, after Screen Time permission granted
-await MethodChannel('com.cognitrack/device_activity')
-    .invokeMethod('scheduleMonitoring');
-```
-
----
-
-## 3. NotificationServiceExtension — REMOVED (Phase 3D)
-
-The notification-based screen-on detection proxy was **removed** in Phase 3D
-(`ios/CogniTrackNotificationExtension/` deleted from the repository). Reasons:
-
-- Silent local notifications do not fire on screen unlock; they fire on the
-  system's schedule, so treating their delivery as a "screen on" event produced
-  fabricated pickup data.
-- The Dart-side reader (`lib/platform/ios/screen_event_reader.dart`) used
-  macOS-style App Group paths that do not exist in the iOS sandbox and
-  re-emitted previously read events on every poll.
-- The extension was never wired into `Runner.xcodeproj` as a build target.
-
-Pickup counts on iOS must come from Apple's Screen Time data
-(`ActivitySegment.firstPickup` / `ApplicationActivity.numberOfPickups`;
-cross-device export requires iOS 26.4+), not notification timing.
-
-
-## 4. Family Controls Authorization (Required for DeviceActivity)
-
-The main app must request Family Controls authorization before scheduling DeviceActivity:
-
-```swift
-import FamilyControls
-
-func requestFamilyControlsAuthorization() async -> Bool {
-    let center = AuthorizationCenter.shared
-    do {
-        try await center.requestAuthorization(for: .individual)
-        return true
-    } catch {
-        print("[CogniTrack] Family Controls authorization failed: \(error)")
-        return false
-    }
-}
-```
-
-From Flutter:
-
-```dart
-static const platform = MethodChannel('com.cognitrack/device_activity');
-
-Future<bool> requestScreenTimePermission() async {
-  try {
-    final result = await platform.invokeMethod<bool>('requestAuthorization');
-    return result ?? false;
-  } catch (e) {
-    return false;
-  }
-}
-```
-
----
-
-## 5. Entitlements Files
-
-### 5.1 Runner.entitlements (Main App)
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
 <dict>
     <key>com.apple.security.application-groups</key>
     <array>
@@ -173,104 +76,44 @@ Future<bool> requestScreenTimePermission() async {
     <key>com.apple.developer.family-controls</key>
     <true/>
 </dict>
-</plist>
 ```
 
-### 5.2 CogniTrackMonitorExtension.entitlements
+Assign it in **Runner → Build Settings → Code Signing Entitlements** (`CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements`) for Debug, Profile, and Release. It is **not** currently assigned in `Runner.xcodeproj/project.pbxproj`.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.application-groups</key>
-    <array>
-        <string>group.cognitrack</string>
-    </array>
-    <key>com.apple.developer.family-controls</key>
-    <true/>
-</dict>
-</plist>
-```
+## 4. Removed: `CogniTrackNotificationExtension`
 
-### 5.3 CogniTrackNotificationExtension.entitlements
+The legacy notification-based screen-on proxy (`ios/CogniTrackNotificationExtension/`, `screen_event_reader.dart`, `foreground_sync.dart`) was **deleted**. Silent notifications do not fire on screen unlock and produced fabricated pickup counts. Do **not** recreate this target.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.application-groups</key>
-    <array>
-        <string>group.cognitrack</string>
-    </array>
-</dict>
-</plist>
-```
+## 5. Authorization & Channel Surface (Already Implemented)
 
----
+`ios/Runner/ScreenTimeAuthorization.swift` registers `com.cognitrack/screen_time` inside `AppDelegate.didInitializeImplicitFlutterEngine(_:)`:
+- `getStatus` → returns `authorizationStatus` (`notDetermined`, `denied`, `approved`, `approvedWithDataAccess`), `exportSupported` (iOS 26.4+), and `intervalTimelineAvailable: false`.
+- `requestAuthorization` → invokes `AuthorizationCenter.shared.requestAuthorization(for: .individual)`.
 
-## 6. Build Settings
+Dart bridges live in `lib/platform/ios/screen_time_authorization.dart` and `lib/platform/ios/ios_timeline_capability.dart`. `DeviceActivityCenter.startMonitoring(...)` scheduling is **not** yet wired via MethodChannel.
 
-### 6.1 Deployment Target
+## 6. Files in Repo
 
-All targets (Runner, CogniTrackMonitorExtension, CogniTrackNotificationExtension):
-- **iOS Deployment Target**: 16.0 (minimum for DeviceActivity)
+| File | State |
+|---|---|
+| `ios/Runner/Runner.entitlements` | Present, **unassigned** in `project.pbxproj` |
+| `ios/Runner/ScreenTimeAuthorization.swift` | Wired into `Runner` target |
+| `ios/Runner/AppDelegate.swift` | `BGAppRefreshTask` (`com.cognitrack.sync`) + channel registration |
+| `ios/Runner/SceneDelegate.swift` | Schedules background sync on active/background transitions |
+| `ios/CogniTrackMonitorExtension/DeviceActivityMonitorExtension.swift` | Present, **not** an Xcode target |
+| `ios/CogniTrackMonitorExtension/CogniTrackMonitorExtension.entitlements` | Present, **not** an Xcode target |
+| `lib/platform/ios/screen_time_authorization.dart` | Dart probe bridge |
+| `lib/platform/ios/ios_timeline_capability.dart` | Keeps interval timeline `unavailable` until proven |
+| `lib/platform/ios/manual_session_logger.dart` | Isolated `manual_sessions` logger |
 
-### 6.2 Swift Version
+## 7. Checklist
 
-- **Swift Language Version**: 5.0+
-
-### 6.3 Code Signing
-
-- Use **Automatic** code signing with the Development Team that has the App Group
-- Ensure provisioning profiles include the App Group and Family Controls entitlement
-
----
-
-## 7. Testing Checklist
-
-| Feature | Test Method | Expected |
-|---------|-------------|----------|
-| App Group access | Read/write file in `group.cognitrack` from both app and extensions | ✅ File visible to all |
-| Family Controls auth | Request authorization in app → Settings → Screen Time | ✅ Authorization granted |
-| DeviceActivity schedule | Schedule daily monitoring → wait 24h | ✅ Events written to App Group |
-| Monitor extension | Reboot device → open app → check events | ✅ Events captured during reboot |
-| Background sync | App in background 15+ min → unlock | ✅ BGAppRefresh fires, sync runs |
-
----
-
-## 8. Troubleshooting
-
-| Issue | Cause | Fix |
-|-------|-------|-----|
-| "App Group not found" | Provisioning profile doesn't include App Group | Re-download profiles, ensure all targets use same team |
-| DeviceActivity not firing | Family Controls not authorized | Request authorization before scheduling |
-| Extension not launching | NSExtensionPointIdentifier wrong | Verify `com.apple.deviceactivity.monitor` |
-| No events in App Group | Extension can't write | Check container URL, ensure App Group enabled on all targets |
-| "Family Controls not available" | iOS < 16 or not supervised | DeviceActivity requires iOS 16+ |
-
----
-
-## 9. Files in This Repository
-
-| File | Purpose |
-|------|---------|
-| `ios/CogniTrackMonitorExtension/DeviceActivityMonitorExtension.swift` | DeviceActivity monitor implementation |
-| `ios/Runner/ScreenTimeAuthorization.swift` | Screen Time authorization probe (Phase 3D) |
-| `ios/Runner/AppDelegate.swift` | BGAppRefresh scheduling, foreground sync |
-| `lib/platform/ios/screen_time_authorization.dart` | Dart bridge for the authorization probe |
-| `lib/platform/ios/manual_session_logger.dart` | Manual iOS logging (stored separately from auto metrics) |
-
----
-
-## 10. Next Steps (Phase 5)
-
-1. 🔄 Create extension targets in Xcode (the monitor extension source exists but is NOT wired into `Runner.xcodeproj`)
-2. 🔄 Configure App Groups & Family Controls (entitlements file exists but is not assigned in build settings)
-3. ✅ Implement DeviceActivityMonitorExtension (source only; see removal note in §3 for the notification proxy)
-4. ✅ Assign `Runner.entitlements` via `CODE_SIGN_ENTITLEMENTS` in Xcode build settings
-5. 🔄 Add Flutter MethodChannel for authorization + scheduling
-6. 🔄 Wire Screen Time export ingestion (iOS 26.4+ eligible devices) into SyncEngine
-7. 🔄 End-to-end test on physical device (simulator doesn't support DeviceActivity)
-8. 🔄 Ship to TestFlight for beta testing
+- [x] Implement `DeviceActivityMonitorExtension.swift` (source on disk, lossless writes)
+- [x] Remove `CogniTrackNotificationExtension` proxy
+- [x] Implement `ScreenTimeAuthorization.swift` probe & `ios_timeline_capability.dart` gate
+- [ ] Create `group.cognitrack` App Group & download provisioning profiles (Apple Developer Portal)
+- [ ] Assign `Runner/Runner.entitlements` via `CODE_SIGN_ENTITLEMENTS` in `Runner.xcodeproj`
+- [ ] Add `CogniTrackMonitorExtension` target to `Runner.xcodeproj` (iOS 16.0+) with App Group + Family Controls
+- [ ] Add MethodChannel method to schedule `DeviceActivityCenter.startMonitoring(...)`
+- [ ] Obtain Apple Screen Time data-export entitlement & verify iOS 26.4+ EU-eligible device behavior before enabling export ingestion
+- [ ] Run end-to-end tests on a physical iPhone (Simulator lacks `DeviceActivity`)

@@ -1,182 +1,100 @@
-# CogniTrack mobile
+# CogniTrack Mobile
 
-The Android live app measures foreground app activity and unlocks with Usage Access enabled. The demo flavor uses offline fixtures. The iOS capture path is separate.
+Flutter client for Android and iOS. The `live` Android flavor tracks foreground app activity (Usage Access) and screen unlocks; the `demo` flavor runs offline against seeded mock data. iOS supports manual session logging (`manual_sessions`) and a Screen Time authorization probe — automated iOS interval capture is not enabled.
 
-**Release status** — Android capture has automated coverage. Physical device and staging acceptance are pending. See [Phase 3C verification](PHASE_3C_VERIFICATION.md) and the [Android guide](README-ANDROID.md).
+> **Status:** Active engineering — physical device and staging acceptance remain pending. Model scores (`4c.1`) are behavioral heuristics, not clinical or physiological measurements.
 
-## How it connects to desktop
+## Architecture & Data Flow
 
-Sign into the same Firebase account on mobile and desktop. The mobile app writes the daily phone summary into the `phoneMetrics` field of `users/{uid}/sessions/{date}`. A desktop agent can read this summary and write its own device summary alongside it. Merging summaries does not establish exact event ordering or simultaneous use.
+```mermaid
+flowchart LR
+  subgraph Android["Android (live)"]
+    FS["ForegroundService (30s poll)"] --> UB["OwnedUsageBuffer"]
+    SR["ScreenStateReceiver (unlocks)"] --> UB
+    UB -->|"read → commit → ack"| DB["SQLite v5 (UID + install scoped)"]
+  end
+
+  subgraph iOS["iOS"]
+    ML["ManualSessionLogger"] --> MS["manual_sessions (isolated)"]
+    ST["ScreenTimeAuthorization"] -->|"status probe only"| UI["Flutter UI"]
+  end
+
+  DB --> SE["SyncEngine (backoff queue)"]
+  SE -->|"phoneMetricsByDevice.{id} + mirror"| F["Firestore sessions/{date}"]
+  F -->|"Cloud Functions"| DV["users/{uid}/derived/{date} (4b.1)"]
+  DV --> UI
+```
+
+Both clients link by sharing the same Firebase Auth UID. Each mobile installation writes its own entry under `phoneMetricsByDevice.{installationId}` plus a legacy `phoneMetrics` mirror and `updatedAt: FieldValue.serverTimestamp()` (`lib/core/sync/firestore_client.dart`).
+
+## Flavors
+
+| Flavor | Entrypoint | Package ID | Data & Sync |
+|---|---|---|---|
+| `live` | `lib/main_live.dart` | `com.cognitrack.cognitrack_mobile` | Real Auth, Firestore & Android usage collection |
+| `demo` | `lib/main_demo.dart` | `com.cognitrack.cognitrack_mobile.demo` | Offline `cognitrack_demo.db` with seeded data; sync & collection disabled |
 
 ## Prerequisites
 
-| Requirement | Version | Notes |
-|---|---|---|
-| Flutter SDK | **≥ 3.38.4** | See `pubspec.yaml` |
-| Dart | ≥ 3.11.0 and < 4.0.0 | — |
-| Java | **JDK 21 tested** | `compileOptions { sourceCompatibility = JavaVersion.VERSION_17 }` |
-| Android Studio | **Hedgehog or later** | Or VS Code with Flutter extension |
-| Android device or emulator | API 24+ (debug manifest) | Verify behavior on each supported Android version |
-| Firebase project | — | Requires `google-services.json` (see step 3) |
+| Requirement | Version |
+|---|---|
+| Flutter SDK | `>=3.38.4` (`pubspec.yaml`) |
+| Dart SDK | `>=3.11.0 <4.0.0` |
+| Java | JDK 21 (JDK 25 fails with Gradle 8.14) |
+| Android config | Local `android/app/google-services.json` (gitignored) & `lib/firebase_options.dart` |
+| iOS config | macOS + Xcode + CocoaPods (`IPHONEOS_DEPLOYMENT_TARGET = 15.0`) + `GoogleService-Info.plist` |
 
----
+See [BUILD.md](./BUILD.md), [README-ANDROID.md](./README-ANDROID.md), [README-IOS.md](./README-IOS.md), and [DEVICE_ACTIVITY_SETUP.md](./DEVICE_ACTIVITY_SETUP.md).
 
-Verify your environment:
-
-```bash
-flutter doctor
-```
-
-All items under **Android toolchain** and **Flutter** should show a green checkmark.
-
----
-
-## 1 — Clone the repository
+## Quick Start
 
 ```bash
-git clone https://github.com/cognitrack-app/cognitrack-mobile.git
-cd cognitrack-mobile
-```
+flutter pub get --enforce-lockfile
+flutter analyze
+flutter test
 
----
+# Android demo (offline, no Firebase writes)
+flutter run --flavor demo -t lib/main_demo.dart
 
-## 2 — Install Flutter dependencies
-
-```bash
-flutter pub get
-```
-
----
-
-## 3 — Firebase configuration
-
-The app uses `firebase_core`, `firebase_auth`, and `cloud_firestore`. A valid `google-services.json` must be placed in the Android app directory before building.
-
-1. Open **Firebase Console → Project Settings → Your apps**
-2. Select the Android app (`com.cognitrack.cognitrack_mobile`) or add it if it does not exist yet
-3. Download `google-services.json`
-4. Place it at:
-
-```
-cognitrack-mobile/
-  android/
-    app/
-      google-services.json   ← here
-```
-
-> Supply matching staging Firebase options in `lib/firebase_options.dart` for the live build. A shared Android configuration for both flavors needs clients for the base package and its `.demo` suffix. Keep local credentials out of Git.
-
----
-
-## 4 — Run in development
-
-Connect an Android device via USB with **USB debugging enabled**, or start an emulator from Android Studio.
-
-```bash
-# List connected devices
-flutter devices
-
-# Run on the connected device
+# Android live
 flutter run --flavor live -t lib/main_live.dart
 ```
 
-For release-mode performance testing on a physical device:
+## Android Release Build & Signing
+
+`android/app/build.gradle.kts` reads release signing credentials from environment variables (**falls back to debug signing if `KEYSTORE_PATH` is unset** — verify the certificate before distributing):
 
 ```bash
-flutter run --release --flavor live -t lib/main_live.dart
-```
+export KEYSTORE_PATH=/path/to/cognitrack-release.jks
+export KEYSTORE_PASSWORD=...
+export KEY_ALIAS=cognitrack
+export KEY_PASSWORD=...
 
----
-
-## 5 — Build for production
-
-### Option A — APK (sideload / direct install)
-
-```bash
 flutter build apk --release --flavor live -t lib/main_live.dart
-```
-
-Output: `build/app/outputs/flutter-apk/app-live-release.apk`
-
-### Option B — App Bundle (Play Store submission)
-
-```bash
 flutter build appbundle --release --flavor live -t lib/main_live.dart
 ```
 
-Output: `build/app/outputs/bundle/liveRelease/app-live-release.aab`
+Outputs:
+- `build/app/outputs/flutter-apk/app-live-release.apk`
+- `build/app/outputs/bundle/liveRelease/app-live-release.aab`
 
-### Signing (required for release builds)
-
-The `android/app/build.gradle.kts` reads signing credentials from environment variables. Set these before building:
-
-```bash
-export KEYSTORE_PATH=/path/to/your/keystore.jks
-export KEYSTORE_PASSWORD=your_keystore_password
-export KEY_ALIAS=your_key_alias
-export KEY_PASSWORD=your_key_password
-```
-
-Then run `flutter build apk --release --flavor live -t lib/main_live.dart` or `flutter build appbundle --release --flavor live -t lib/main_live.dart` as above.
-
-> The current Gradle configuration falls back to debug signing without a keystore path. Verify the signing certificate before distribution.
-
-#### Generating a keystore (first time only)
+Generate a keystore once:
 
 ```bash
 keytool -genkey -v -keystore cognitrack-release.jks \
-  -keyalg RSA -keysize 2048 -validity 10000 \
-  -alias cognitrack
+  -keyalg RSA -keysize 2048 -validity 10000 -alias cognitrack
 ```
 
-Store the `.jks` file securely. If it is lost, you cannot update the app on any device that has it installed.
+## Local Persistence (`SQLiteStore`, schema v5)
 
----
+Account-scoped live databases isolate tables per UID and random installation ID:
+- `app_events` (7-day cleanup on open) and `capture_days` (commit watermark)
+- `daily_metrics` and `pending_sync`
+- `manual_sessions` (isolated from `app_events`, engine, and uploads)
+- `activity_snapshots` (Phase 5B.1 UTC-day journal — no production writer connected)
 
-## 6 — Install the APK on an Android device
+## Troubleshooting
 
-### Via ADB
-
-```bash
-adb install build/app/outputs/flutter-apk/app-live-release.apk
-```
-
-### Via file transfer
-
-1. Copy `app-live-release.apk` to the device (USB, cloud, or any transfer method)
-2. On the device, open the APK in Files → tap **Install**
-3. If prompted, enable **Install from unknown sources** in Settings → Security
-
----
-
-## 7 — First launch
-
-Sign into a staging account, grant Usage Access in Android settings and return to the app. A new authenticated grant establishes the start of capture. Reopen CogniTrack after process termination or reboot.
-
-## 8 — Android capture and sync
-
-- The foreground service normally queries Android usage events every 30 seconds. The screen receiver records user-present unlocks.
-- The active account reads a native event batch. SQLite commits events and affected dates together before the app acknowledges the batch.
-- The sync engine computes summaries from local calendar days. It writes each summary and its pending upload together. Queued retries use backoff and preserve failed entries.
-- Periodic sync, pause, connectivity and debounced writes can trigger uploads. Delivery depends on application lifecycle, available connectivity and permissions.
-
-## 9 — Troubleshooting
-
-**`flutter pub get` fails with workspace resolution errors**
-Check Flutter and Dart against the requirements in `pubspec.yaml`.
-
-**`google-services.json` not found build error**
-Verify the file is at `android/app/google-services.json`, not in the project root or `android/` directory.
-
-**Tracking or sync has stopped**
-
-Reopen the app and check sign-in, Usage Access and connectivity. Inspect the owning account’s pending queue and latest successful sync. A background service timeout, revoked permission or process death can leave gaps.
-
-**Build error: `Execution failed for task ':app:signReleaseApk'`**
-The `KEYSTORE_PATH` environment variable is not set or points to a file that does not exist. Verify all four signing environment variables are exported in the current shell session.
-
----
-
-## License
-
-MIT
+- **`google-services.json` missing:** Place at `android/app/google-services.json`. A shared file for both flavors needs clients for both `.cognitrack_mobile` and `.cognitrack_mobile.demo`.
+- **Android tracking stopped:** Reopen the app and verify sign-in, Usage Access permission, and connectivity. Foreground service timeouts, permission revocation, or process death leave gaps.
+- **`flutter pub get` fails:** Confirm Flutter `>=3.38.4` and Dart `>=3.11.0 <4.0.0`.
