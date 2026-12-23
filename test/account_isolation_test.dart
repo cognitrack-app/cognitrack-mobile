@@ -22,32 +22,31 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' hide Transaction;
 PhoneSyncPayload payload(
   String deviceId, {
   String lastUpdated = '2025-01-01T10:00:00Z',
-}) =>
-    PhoneSyncPayload(
-      date: '2025-01-01',
-      deviceId: deviceId,
-      platform: 'android',
-      cognitiveDebt: 5,
-      cognitiveLoadPct: 5,
-      wmCapacityRemaining: 95,
-      residueAtEOD: 0,
-      totalScreenTime: 1,
-      totalSwitches: 2,
-      totalPickups: 1,
-      switchVelocityPeak: 1,
-      categoryBreakdown: const CategoryBreakdown(
-        productive: 100,
-        tools: 0,
-        entertainment: 0,
-        social: 0,
-        passiveWaste: 0,
-      ),
-      peakLoadHour: 10,
-      hourlyLoad: List.filled(24, 0),
-      lastUpdated: lastUpdated,
-      timezone: 'Europe/Copenhagen',
-      schemaVersion: 2,
-    );
+}) => PhoneSyncPayload(
+  date: '2025-01-01',
+  deviceId: deviceId,
+  platform: 'android',
+  cognitiveDebt: 5,
+  cognitiveLoadPct: 5,
+  wmCapacityRemaining: 95,
+  residueAtEOD: 0,
+  totalScreenTime: 1,
+  totalSwitches: 2,
+  totalPickups: 1,
+  switchVelocityPeak: 1,
+  categoryBreakdown: const CategoryBreakdown(
+    productive: 100,
+    tools: 0,
+    entertainment: 0,
+    social: 0,
+    passiveWaste: 0,
+  ),
+  peakLoadHour: 10,
+  hourlyLoad: List.filled(24, 0),
+  lastUpdated: lastUpdated,
+  timezone: 'Europe/Copenhagen',
+  schemaVersion: 2,
+);
 
 class SessionTransport implements FirestoreClient {
   final AccountSession session;
@@ -666,7 +665,15 @@ void main() {
         // account no longer overwrite each other's summary.
         'phoneMetricsByDevice': {'device-A': p.toFirestore()},
       });
-      expect(firestore.writtenOptions?.merge, isTrue);
+      expect(
+        firestore.writtenOptions?.mergeFields,
+        unorderedEquals([
+          FieldPath(const ['userId']),
+          FieldPath(const ['date']),
+          FieldPath(const ['phoneMetrics']),
+          FieldPath(const ['phoneMetricsByDevice', 'device-A']),
+        ]),
+      );
     },
   );
 
@@ -682,7 +689,10 @@ void main() {
       final firestore = RecordingFirestore()
         ..existingDocument = {
           'phoneMetricsByDevice': {
-            'device-A': {'lastUpdated': '2025-01-01T09:00:00Z'},
+            'device-A': payload(
+              'device-A',
+              lastUpdated: '2025-01-01T09:00:00Z',
+            ).toFirestore(),
           },
         };
       final client = FirestoreClient(
@@ -710,15 +720,21 @@ void main() {
       );
       expect(firestore.writtenData, isNotNull);
 
-      // Legacy mirror newer than the device entry → also skipped.
+      // A newer same-device legacy mirror must be migrated into its missing slot.
       firestore.writtenData = null;
       firestore.existingDocument = {
-        'phoneMetrics': {'lastUpdated': '2025-01-01T11:00:00Z'},
+        'phoneMetrics': payload(
+          'device-A',
+          lastUpdated: '2025-01-01T11:00:00Z',
+        ).toFirestore(),
       };
       await client.writePhoneMetrics(
         payload('device-A', lastUpdated: '2025-01-01T10:00:00Z'),
       );
-      expect(firestore.writtenData, isNull);
+      final mapped = firestore.writtenData?['phoneMetricsByDevice'] as Map?;
+      final migrated = mapped?['device-A'] as Map?;
+      expect(migrated?['lastUpdated'], '2025-01-01T11:00:00Z');
+      expect(firestore.writtenData?.containsKey('phoneMetrics'), isFalse);
     },
   );
 

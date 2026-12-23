@@ -102,56 +102,140 @@ class FirestoreClient {
         .collection('sessions')
         .doc(payload.date);
 
-    // Stale-write guard (Phase 3D review): the offline outbox can replay an
-    // OLDER snapshot after a newer one already landed (e.g. queue retry after
-    // a direct sync, or a restored backup). A plain merge write would let the
-    // stale payload clobber the newer summary. The transaction reads the
-    // current document first and skips the write when the legacy mirror or
-    // this device's map entry is already strictly newer. Skipping is safe:
-    // the newer data is already in the cloud, so the stale queue row is
-    // correctly acknowledged and dropped by the caller.
+    final incoming = DateTime.tryParse(payload.lastUpdated);
+    if (incoming == null) {
+      throw const FormatException('Invalid phone snapshot timestamp');
+    }
+
+    // Only a newer valid snapshot of THIS installation may supersede
+    // an outbox row. A different phone's newer mirror is not an ack.
     await _firestore.runTransaction((txn) async {
-      final ownerUid = _requireOwner(payload.deviceId);
       final snapshot = await txn.get(docRef);
-      final existing = snapshot.data();
-      if (existing != null &&
-          _hasNewerSnapshot(existing, deviceKey, payload.lastUpdated)) {
-        debugPrint(
-          '[FirestoreClient] stale snapshot skipped for ${payload.date} '
-          'device=$deviceKey (newer data already stored)',
+      final ownerUid = _requireOwner(payload.deviceId); // recheck after await
+      final existing = snapshot.data() ?? const <String, dynamic>{};
+      final byDevice = existing['phoneMetricsByDevice'];
+      final own = byDevice is Map ? byDevice[deviceKey] : null;
+      final legacy = existing['phoneMetrics'];
+      final ownTime = _snapshotTime(
+        own,
+        payload.date,
+        deviceId: payload.deviceId,
+      );
+      final legacyTime = _snapshotTime(legacy, payload.date);
+      final ownLegacyTime = _snapshotTime(
+        legacy,
+        payload.date,
+        deviceId: payload.deviceId,
+      );
+
+      // Backfill the map from a newer legacy snapshot of the same
+      // installation where necessary. Never discard newer measured data.
+      if (ownLegacyTime != null &&
+          ownLegacyTime.isAfter(incoming) &&
+          (ownTime == null || ownLegacyTime.isAfter(ownTime))) {
+        txn.set(
+          docRef,
+          {
+            'phoneMetricsByDevice': {
+              deviceKey: Map<String, dynamic>.from(legacy as Map),
+            },
+          },
+          SetOptions(
+            mergeFields: [
+              FieldPath(['phoneMetricsByDevice', deviceKey]),
+            ],
+          ),
         );
         return;
       }
+      if (ownTime != null && ownTime.isAfter(incoming)) {
+        debugPrint(
+          '[FirestoreClient] older same-device snapshot skipped for ${payload.date}',
+        );
+        return;
+      }
+
+      final write = buildPhoneMetricsWrite(ownerUid, payload);
+      // The legacy mirror retains the newest valid snapshot of any phone;
+      // its timestamp never prevents this device's own map entry updating.
+      final mirror = legacyTime == null || !legacyTime.isAfter(incoming);
+      if (!mirror) write.remove('phoneMetrics');
       txn.set(
         docRef,
-        buildPhoneMetricsWrite(ownerUid, payload),
-        SetOptions(merge: true),
+        write,
+        SetOptions(
+          mergeFields: [
+            'userId',
+            'date',
+            FieldPath(['phoneMetricsByDevice', deviceKey]),
+            if (mirror) 'phoneMetrics',
+          ],
+        ),
       );
     });
   }
 
-  /// True when the document's legacy `phoneMetrics` mirror or this device's
-  /// `phoneMetricsByDevice` entry carries a strictly newer `lastUpdated`
-  /// than [incomingIso]. Malformed/missing timestamps never count as newer.
-  static bool _hasNewerSnapshot(
-    Map<String, dynamic> existing,
-    String deviceKey,
-    String incomingIso,
-  ) {
-    final incoming = DateTime.tryParse(incomingIso);
-    if (incoming == null) return false;
-
-    bool isStrictlyNewer(Object? node) {
-      if (node is! Map) return false;
-      final ts = node['lastUpdated'];
-      if (ts is! String) return false;
-      final parsed = DateTime.tryParse(ts);
-      return parsed != null && parsed.isAfter(incoming);
+  /// A timestamp alone is not proof of a persisted usable snapshot.
+  static DateTime? _snapshotTime(
+    Object? node,
+    String date, {
+    String? deviceId,
+  }) {
+    if (node is! Map ||
+        node['date'] != date ||
+        node['deviceId'] is! String ||
+        (node['deviceId'] as String).trim().isEmpty ||
+        (deviceId != null && node['deviceId'] != deviceId) ||
+        !['android', 'ios'].contains(node['platform'])) {
+      return null;
     }
-
-    final byDevice = existing['phoneMetricsByDevice'];
-    return isStrictlyNewer(existing['phoneMetrics']) ||
-        isStrictlyNewer(byDevice is Map ? byDevice[deviceKey] : null);
+    bool validNumber(Object? n) => n is num && n.isFinite && n >= 0;
+    final hourly = node['hourlyLoad'];
+    final category = node['categoryBreakdown'];
+    if (hourly is! List ||
+        hourly.length != 24 ||
+        !hourly.every((n) => validNumber(n) && (n as num) <= 100) ||
+        category is! Map ||
+        ![
+          'productive',
+          'tools',
+          'entertainment',
+          'social',
+          'passiveWaste',
+        ].every(
+          (k) => validNumber(category[k]) && (category[k] as num) <= 100,
+        ) ||
+        ![
+          'cognitiveDebt',
+          'cognitiveLoadPct',
+          'wmCapacityRemaining',
+          'residueAtEOD',
+          'totalScreenTime',
+          'totalSwitches',
+          'totalPickups',
+          'switchVelocityPeak',
+          'peakLoadHour',
+        ].every((k) => validNumber(node[k]))) {
+      return null;
+    }
+    if ((node['cognitiveLoadPct'] as num) > 100 ||
+        (node['wmCapacityRemaining'] as num) > 100 ||
+        (node['peakLoadHour'] as num) > 23 ||
+        (node['peakLoadHour'] as num) % 1 != 0) {
+      return null;
+    }
+    final switches = node['hourlySwitches'];
+    if (switches != null &&
+        (switches is! List ||
+            switches.length != 24 ||
+            !switches.every(validNumber))) {
+      return null;
+    }
+    if (node['totalTimeMs'] != null && !validNumber(node['totalTimeMs'])) {
+      return null;
+    }
+    final ts = node['lastUpdated'];
+    return ts is String ? DateTime.tryParse(ts) : null;
   }
 
   // ── Device registration ────────────────────────────────────────────────────

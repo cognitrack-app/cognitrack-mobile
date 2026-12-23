@@ -299,7 +299,8 @@ class SyncEngine with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused ||
+        (!_isAndroid && state == AppLifecycleState.resumed)) {
       // didChangeAppLifecycleState cannot be async, so we attach an error
       // handler inline. An unhandled exception inside syncNow() would otherwise
       // become an uncaught zone error crashing the dart:async error handler.
@@ -307,12 +308,10 @@ class SyncEngine with WidgetsBindingObserver {
       // handler on Future<SyncResult> throws a TypeError at runtime instead
       // of handling the error.
       unawaited(
-        syncNow().catchError(
-          (Object e, StackTrace st) {
-            debugPrint('[SyncEngine] paused sync error: $e\n$st');
-            return SyncResult.error;
-          },
-        ),
+        syncNow().catchError((Object e, StackTrace st) {
+          debugPrint('[SyncEngine] lifecycle sync error: $e\n$st');
+          return SyncResult.error;
+        }),
       );
     }
   }
@@ -349,7 +348,6 @@ class SyncEngine with WidgetsBindingObserver {
     _totalSyncsToday++;
 
     _lastSyncDate = today;
-    var queuedLocally = false;
 
     try {
       await _beforeSync?.call();
@@ -369,18 +367,20 @@ class SyncEngine with WidgetsBindingObserver {
             jsonEncode(payload.toFirestore()),
             captureWatermark: dirty[date],
           );
-          queuedLocally = true;
         }
       }
       // Retry older rows even when the new day has no activity yet.
       final delivered = await _flushPendingQueue();
       if (delivered) _successfulSyncsToday++;
 
-      if (delivered) return SyncResult.synced;
-      if (queuedLocally) return SyncResult.queuedForRetry;
-      // Nothing new this pass — report queuedForRetry only if older rows
-      // are still awaiting delivery.
+      if (_stopped) return SyncResult.busy;
+      if (!_client.isAuthenticated) return SyncResult.unauthenticated;
+      // A partial upload is not a completed cloud sync. Retried rows must
+      // remain visible even if another date was successfully acknowledged.
       final remaining = await _store.getAllPendingSyncs();
+      if (remaining.any((row) => row.status == 'failed')) {
+        return SyncResult.error;
+      }
       return remaining.isEmpty ? SyncResult.synced : SyncResult.queuedForRetry;
     } catch (e) {
       _lastError = e.toString();

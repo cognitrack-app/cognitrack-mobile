@@ -2,7 +2,7 @@
 ///
 /// Manual focus/break logs must NEVER fabricate machine-measured activity:
 /// no synthetic switch/idle rows in app_events, no impact on cognitive
-/// metrics. They live in the dedicated manual_sessions table (schema v2),
+/// metrics. They live in the dedicated manual_sessions table (schema v4),
 /// survive reopening, and migrate correctly from v1 databases.
 library;
 
@@ -29,24 +29,28 @@ void main() {
         '${n.day.toString().padLeft(2, '0')}';
   }
 
-  test('logFocusSession stores a manual_sessions row and NO app_events',
-      () async {
-    final store = SQLiteStore(dbName: uniqueName('focus'));
-    addTearDown(store.close);
+  test(
+    'logFocusSession stores a manual_sessions row and NO app_events',
+    () async {
+      final store = SQLiteStore(dbName: uniqueName('focus'));
+      addTearDown(store.close);
 
-    await ManualSessionLogger(store: store).logFocusSession(30);
+      await ManualSessionLogger(store: store).logFocusSession(30);
 
-    final sessions = await store.getManualSessionsForDate(today());
-    expect(sessions, hasLength(1));
-    expect(sessions.single['kind'], 'focus');
-    expect(sessions.single['durationMinutes'], 30);
-    expect((sessions.single['endMs'] as int) - (sessions.single['startMs'] as int),
-        30 * 60 * 1000);
+      final sessions = await store.getManualSessionsForDate(today());
+      expect(sessions, hasLength(1));
+      expect(sessions.single['kind'], 'focus');
+      expect(sessions.single['durationMinutes'], 30);
+      expect(
+        (sessions.single['endMs'] as int) - (sessions.single['startMs'] as int),
+        30 * 60 * 1000,
+      );
 
-    // The cognitive engine's input must be untouched.
-    expect(await store.getEventsForDate(today()), isEmpty);
-    expect(await store.getSwitchCountToday(), 0);
-  });
+      // The cognitive engine's input must be untouched.
+      expect(await store.getEventsForDate(today()), isEmpty);
+      expect(await store.getSwitchCountToday(), 0);
+    },
+  );
 
   test('logBreakSession stores kind=break without touching metrics', () async {
     final store = SQLiteStore(dbName: uniqueName('break'));
@@ -85,7 +89,82 @@ void main() {
     expect(sessions.single['durationMinutes'], 45);
   });
 
-  test('v1 database is migrated to v2 with manual_sessions', () async {
+  for (final (version, android) in [(2, true), (2, false), (3, false)]) {
+    test('v$version ${android ? "Android" : "manual"} migrates without losing data', () async {
+      final name = uniqueName('v2');
+      final path = p.join(await getDatabasesPath(), name);
+      addTearDown(() => deleteDatabase(path));
+      final db = await openDatabase(
+        path,
+        version: version,
+        onCreate: (db, _) async {
+          await db.execute(
+            'CREATE TABLE app_events(id INTEGER PRIMARY KEY, timestamp INTEGER, appId TEXT, category TEXT, eventType TEXT, durationMs INTEGER, deviceType TEXT)',
+          );
+          await db.execute(
+            'CREATE TABLE pending_sync(date TEXT PRIMARY KEY, payload TEXT, retryCount INTEGER, nextRetryAt INTEGER, status TEXT)',
+          );
+          await db.execute(
+            "INSERT INTO pending_sync VALUES (?, 'pending data', 3, 0, 'pending')",
+            [today()],
+          );
+          if (android) {
+            await db.execute(
+              'ALTER TABLE app_events ADD COLUMN captureId TEXT',
+            );
+            await db.execute(
+              'CREATE UNIQUE INDEX idx_capture_id ON app_events(captureId)',
+            );
+            await db.execute(
+              'CREATE TABLE capture_days(date TEXT PRIMARY KEY, lastId INTEGER)',
+            );
+            await db.execute(
+              "INSERT INTO app_events VALUES (1,?,'android.chrome','tools','active',45000,'phone','fixture:0')",
+              [DateTime.now().millisecondsSinceEpoch],
+            );
+            await db.execute('INSERT INTO capture_days VALUES (?,1)', [
+              today(),
+            ]);
+          } else {
+            await db.execute(
+              'CREATE TABLE manual_sessions(id INTEGER PRIMARY KEY, date TEXT, kind TEXT, startMs INTEGER, endMs INTEGER, durationMinutes INTEGER, createdAt INTEGER)',
+            );
+            await db.execute(
+              "INSERT INTO manual_sessions VALUES (1,?,'focus',0,60000,1,60000)",
+              [today()],
+            );
+          }
+        },
+      );
+      await db.close();
+      final store = SQLiteStore(dbName: name);
+      addTearDown(store.close);
+      expect(await store.pendingCaptureDays(), android ? {today(): 1} : {});
+      expect((await store.getPendingSyncForDate(today()))!.retryCount, 3);
+      expect(
+        await store.getManualSessionsForDate(today()),
+        hasLength(android ? 0 : 1),
+      );
+      await store.close();
+      final upgraded = await openDatabase(path);
+      expect(await upgraded.getVersion(), greaterThanOrEqualTo(3));
+      expect(
+        (await upgraded.rawQuery(
+          'PRAGMA table_info(app_events)',
+        )).where((c) => c['name'] == 'captureId'),
+        hasLength(1),
+      );
+      expect(
+        (await upgraded.rawQuery(
+          'PRAGMA index_list(app_events)',
+        )).any((i) => i['name'] == 'idx_capture_id' && i['unique'] == 1),
+        isTrue,
+      );
+      await upgraded.close();
+    });
+  }
+
+  test('v1 database is migrated to v4 with manual_sessions', () async {
     final name = uniqueName('migrate');
     final path = p.join(await getDatabasesPath(), name);
 
@@ -145,7 +224,7 @@ void main() {
     });
     await legacy.close();
 
-    // Reopening through SQLiteStore triggers onUpgrade (v1 → v2).
+    // Reopening through SQLiteStore triggers onUpgrade (v1 → v4).
     final store = SQLiteStore(dbName: name);
     addTearDown(store.close);
 

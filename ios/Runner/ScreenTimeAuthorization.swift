@@ -24,13 +24,11 @@ enum ScreenTimeAuthorization {
 
     static let channelName = "com.cognitrack/screen_time"
 
-    /// Registers the probe channel on the Flutter view controller's messenger.
-    /// Must be called after `super.application(didFinishLaunchingWithOptions:)`
-    /// so that `window?.rootViewController` exists.
-    static func register(on controller: FlutterViewController) {
+    /// Register on the implicit engine's application messenger (UIScene).
+    static func register(messenger: FlutterBinaryMessenger) -> FlutterMethodChannel {
         let channel = FlutterMethodChannel(
             name: channelName,
-            binaryMessenger: controller.binaryMessenger
+            binaryMessenger: messenger
         )
         channel.setMethodCallHandler { call, result in
             switch call.method {
@@ -42,6 +40,7 @@ enum ScreenTimeAuthorization {
                 result(FlutterMethodNotImplemented)
             }
         }
+        return channel
     }
 
     /// Current authorization snapshot. Never throws — degrades to honest

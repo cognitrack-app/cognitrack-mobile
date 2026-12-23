@@ -162,13 +162,15 @@ class PendingSyncRow {
 class SQLiteStore {
   final String _dbName;
   final AccountSession? account;
+
   /// v2 (Phase 3C): `app_events.captureId` + `capture_days` watermark table
   ///   for verified Android capture spans.
   /// v3 (Phase 3D): `manual_sessions` — user-logged focus/break sessions
   ///   stored separately from auto-measured `app_events` so manual entries
   ///   can never distort cognitive metrics (switch counts, screen time,
   ///   break extraction).
-  static const _dbVersion = 3;
+  /// v4 repairs either pre-merge v2 lineage and a partially migrated v3.
+  static const _dbVersion = 4;
 
   Database? _db;
   Future<Database>? _opening;
@@ -303,15 +305,12 @@ class SQLiteStore {
     await _createManualSessionsTable(db);
   }
 
-  /// Schema migrations, in order:
-  ///   v1 → v2 (Phase 3C): captureId column on app_events + capture_days
-  ///   v2 → v3 (Phase 3D): manual_sessions table
-  /// Both run in sequence so a v1 database from either lineage converges.
+  /// Two development branches previously used v2 for different schemas.
+  /// Inspect actual columns/tables, not the version number, to converge
+  /// both lineages (and an already attempted v3) without losing user data.
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 2) {
+    if (oldVersion < 4) {
       await _addCaptureTables(db);
-    }
-    if (oldVersion < 3) {
       await _createManualSessionsTable(db);
     }
   }
@@ -377,12 +376,15 @@ class SQLiteStore {
   // ── Raw Events ─────────────────────────────────────────────────────────────
 
   Future<void> _addCaptureTables(Database db) async {
-    await db.execute('ALTER TABLE app_events ADD COLUMN captureId TEXT');
+    final columns = await db.rawQuery('PRAGMA table_info(app_events)');
+    if (!columns.any((c) => c['name'] == 'captureId')) {
+      await db.execute('ALTER TABLE app_events ADD COLUMN captureId TEXT');
+    }
     await db.execute(
-      'CREATE UNIQUE INDEX idx_capture_id ON app_events(captureId)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_capture_id ON app_events(captureId)',
     );
     await db.execute(
-      'CREATE TABLE capture_days (date TEXT PRIMARY KEY, lastId INTEGER NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS capture_days (date TEXT PRIMARY KEY, lastId INTEGER NOT NULL)',
     );
   }
 

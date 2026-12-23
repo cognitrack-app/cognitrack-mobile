@@ -78,3 +78,53 @@ Cognitive-load calculation changes and scientific validation (3D.4 engine work b
 | `fa1f4b3` | Phase 3D verification log |
 | (merge) | Merge `origin/main` `91a887b` (Phase 3C): SQLite v1→v2→v3 migration chain, capture-watermark sync loop |
 | (review fixes) | Post-review repairs: `catchError` returning `SyncResult` (runtime TypeError fix), transaction-guarded stale-write protection in `writePhoneMetrics`, bare-`return` compile fix in the capture loop, `ios/Podfile.lock` committed, analyzer info fixes, doc corrections |
+
+## 23 December — final review repairs
+
+The preceding tables describe earlier revisions. The schema is now **v4**, not v3:
+the repair checks actual SQLite columns/tables and preserves Phase 3C v2, the
+pre-merge manual-only v2 and a partially migrated v3. No stored capture rows,
+manual rows or queued snapshots are deleted by the migration.
+
+The phone upload transaction now scopes staleness to the installation.
+A newer different-device mirror never suppresses an offline upload. A newer
+same-device legacy snapshot is copied into its device slot if necessary.
+Explicit field masks replace only the complete device entry (and mirror when
+appropriate), retaining desktop and server-owned protocol data. Malformed
+timestamp-only/invalid numeric snapshots cannot act as an acknowledgement.
+Partial syncs report queued/failed work, and iOS resume triggers a real sync.
+
+Runner uses FlutterImplicitEngineDelegate to register plugins and both channels,
+SceneDelegate schedules background refresh, and RunnerTests includes a hosted
+test of actual channel registration. This is authorization and sync plumbing,
+not iOS Screen Time ingestion.
+
+### Fresh verification of the repair
+
+- Flutter analyze: **no issues found**; full Flutter test suite **114/114 passed**.
+  New migration, cross-device outbox, field-mask and lifecycle/outcome failures
+  were reproduced on the preceding code and then passed on the repair.
+- Flutter 3.41.7 / Xcode 27.2: Runner Swift sources type-checked with warnings
+  treated as errors for the iPhone SDK. Runner module and hosted RunnerTests
+  source compiled against the simulator SDK. CocoaPods locked install passed.
+  Full Xcode simulator build and runtime testing remain blocked locally:
+  CoreSimulatorService connection refused; Xcode failed to open the existing
+  workspace. A Swift type-check is not a simulator launch or an entitlement test.
+- Coordinated core PR #19: local real Firebase emulator validated the exact
+  nested field masks, two phones retained with desktop + protocol fields,
+  replacement of stale optional fields, and denial of cross-account/server-only
+  field writes. No live Firebase account was used.
+- Android live/demo APK builds from this exact repair were attempted; the newly
+  isolated local Gradle invocation did not complete during the review. The previous
+  APK evidence above does not prove a build of this revision.
+
+### Outstanding release/merge gates
+
+Run the full native builds and hosted iOS test on a working Mac/Xcode simulator.
+Physical iPhone authorization, signing, Apple entitlements, the actual 3D.3
+ingestion path and simultaneous mixed-device tests remain necessary before
+calling capture/release complete. Newest-phone resolution is deliberately not
+two-phone fusion. Existing timestamps still reflect device clocks; a future
+true multi-device fusion contract must address clock skew and overlap.
+
+Merge and deploy the core schema/rules before shipping the mobile writer.
