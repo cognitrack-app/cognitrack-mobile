@@ -406,9 +406,7 @@ class SyncEngine with WidgetsBindingObserver {
     final cognitiveEvents = events
         .where(
           (e) =>
-              e.eventType != EventType.active &&
-              !(e.eventType == EventType.idle &&
-                  e.appId.startsWith('android.')) &&
+              e.eventType != EventType.idle &&
               !(e.eventType == EventType.break_ && e.durationMs < minBreakMs),
         )
         .toList();
@@ -486,6 +484,7 @@ class SyncEngine with WidgetsBindingObserver {
       timezone: timezone, // ENG-09: IANA timezone for hourly bucket alignment
       breakEvents: breakEvents, // CRITICAL-1 FIX
       schemaVersion: syncPayloadSchemaVersion,
+      cognitiveModelVersion: cognitiveModelVersion,
     );
   }
 

@@ -234,7 +234,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
                     borderRadius: BorderRadius.circular(AppSpacing.cardRFull),
                   ),
                   child: Text(
-                    '${p.breaksAccepted} BREAKS ACCEPTED',
+                    '${p.breaksAccepted} ${p.live ? 'BREAKS RECORDED' : 'BREAKS ACCEPTED'}',
                     style: AppTextStyles.chipLabel.copyWith(
                       color: const Color(0xFFF97316),
                       fontSize: 9,
@@ -310,7 +310,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const NtLabel('RECOVERY EVENTS'),
             const SizedBox(height: AppSpacing.xs),
-            Text('Break Quality Report', style: AppTextStyles.sectionHead),
+            Text(p.live ? 'Recorded device inactivity' : 'Break Quality Report', style: AppTextStyles.sectionHead),
             const SizedBox(height: AppSpacing.md),
             if (p.loading)
               const ShimmerList(count: 2, itemHeight: 60)
@@ -356,7 +356,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
                                   const SizedBox(width: 4),
                                 ],
                                 Text(
-                                  'Recovery: ${entry.recoveryDeltaPts.toStringAsFixed(0)}pts',
+                                  '${p.live ? 'Estimated change' : 'Recovery'}: ${entry.recoveryDeltaPts.toStringAsFixed(0)}pts',
                                   style: AppTextStyles.deltaLabel.copyWith(
                                       color: entry.recoveryDeltaPts < 0
                                           ? AppColors.warn

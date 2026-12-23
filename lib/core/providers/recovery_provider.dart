@@ -247,6 +247,7 @@ class RecoveryProvider extends ChangeNotifier {
   List<BreakQualityEntry> get breakQualityReport {
     if (live) {
       return (_derived?.breaks ?? [])
+          .where((b) => b['activity_type'] != 'SLEEP')
           .take(5)
           .map(
             (b) => BreakQualityEntry(
@@ -315,7 +316,7 @@ class RecoveryProvider extends ChangeNotifier {
 
   int get breaksAccepted => live
       ? (_derived?.breaks ?? [])
-            .where((b) => (b['efficiency_pct'] as num) >= 40)
+            .where((b) => b['activity_type'] != 'SLEEP')
             .length
       : breakQualityReport.length;
 

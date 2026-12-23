@@ -223,6 +223,7 @@ class PhoneSyncPayload {
   // phone break data for recovery radar and verified break minutes.
   final List<BreakEvent> breakEvents;
   final int schemaVersion; // Payload schema version for migration
+  final String? cognitiveModelVersion;
 
   const PhoneSyncPayload({
     required this.date,
@@ -245,6 +246,7 @@ class PhoneSyncPayload {
     required this.timezone,
     this.breakEvents = const [],
     required this.schemaVersion,
+    this.cognitiveModelVersion,
   });
 
   /// Decode the on-disk queue format without guessing missing timezones.
@@ -295,6 +297,7 @@ class PhoneSyncPayload {
         );
       }).toList(),
       schemaVersion: version,
+      cognitiveModelVersion: map['cognitiveModelVersion'] as String?,
     );
   }
 
@@ -323,5 +326,7 @@ class PhoneSyncPayload {
     // recovery_verified_break_minutes and recovery_radar.recovery for phone.
     'break_events': breakEvents.map((b) => b.toMap()).toList(),
     'schemaVersion': schemaVersion,
+    if (cognitiveModelVersion != null)
+      'cognitiveModelVersion': cognitiveModelVersion,
   };
 }
