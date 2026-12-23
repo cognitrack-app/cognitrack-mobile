@@ -130,6 +130,7 @@ void main() {
       final p = PhoneSyncPayload.fromFirestore(jsonDecode(pending.payload));
       expect(p.totalScreenTime, closeTo(120000 / 3600000, 1e-10));
       expect(p.totalSwitches, 1);
+      expect(p.cognitiveModelVersion, '4c.1');
       expect(p.totalPickups, 1);
       expect(p.switchVelocityPeak, 0.2);
       expect(p.categoryBreakdown.tools, 50);
@@ -147,6 +148,7 @@ void main() {
       writer.fail = false;
       await sync.syncNow();
       expect(writer.delivered.single.totalSwitches, 1);
+      expect(writer.delivered.single.cognitiveModelVersion, '4c.1');
       expect(await store.getPendingSyncForDate(day), isNull);
     },
   );

@@ -162,13 +162,10 @@ class AnalyticsProvider extends ChangeNotifier {
     return 'Low';
   }
 
-  double get neuralNoise => live
-      ? _derived?.number(
-              'working_memory_neural_noise_index',
-              min: 0,
-              max: 20,
-            ) ??
-            0
+  double? get neuralNoise => live
+      ? (_derived?.hourlySwitches.isNotEmpty == true
+          ? _derived?.number('working_memory_neural_noise_index', min: 0, max: 20)
+          : null)
       : ((_today?.switchVelocityPeak ?? 0) * 0.155).clamp(0.0, 100.0);
   Map<String, double?> get serverRecoveryCoefficients {
     final data = _derived?.section('recovery_coefficient_by_period') ?? {};

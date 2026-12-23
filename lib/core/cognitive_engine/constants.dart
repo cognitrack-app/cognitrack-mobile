@@ -17,7 +17,7 @@ const double focusDepthGain = 2.0; // Per 5-min productive window
 const double focusDepthMax = 30.0;
 
 // ─── Residue Decay ───────────────────────────────────────────────────────────
-/// Fitted to 23-minute recovery window (Sophie Leroy, 2009)
+/// Heuristic time constant, not a clinically validated recovery duration.
 const double tauMs = 7.67 * 60 * 1000; // 460,200 ms
 
 // ─── Cross-Device Multiplier ─────────────────────────────────────────────────
@@ -27,11 +27,14 @@ const double crossDeviceMultiplier = 2.2;
 const double pickupPenalty = 3.5;
 
 // ─── Normalisation Thresholds ────────────────────────────────────────────────
-/// Empirically: a very heavy day = ~500 raw debt units => 100% load
+/// Product heuristic: 500 raw debt units => 100% modeled load
 const double dailyDebtThreshold = 500.0;
 
 /// Per-hour: a very heavy hour = ~40 raw debt units => 100%
 const double hourlyDebtThreshold = 40.0;
+
+// Calculation revision; wire schema stays additive and backward compatible.
+const String cognitiveModelVersion = '4c.1';
 
 // ─── Sync Payload Schema Version ──────────────────────────────────────────────
 /// Increment when payload structure changes in a backward-incompatible way.

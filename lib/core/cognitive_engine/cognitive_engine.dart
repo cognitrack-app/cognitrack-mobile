@@ -19,7 +19,7 @@ double updateWorkingMemory(
   if (isBreak) wm += wmBreakGain;
   if (isSustainedFocus) wm += wmFocusGain;
   if (switchCost > 0) wm -= switchCost * wmSwitchCost;
-  return wm.clamp(wmFloor, wmInitial).roundToDouble();
+  return wm.clamp(wmFloor, wmInitial);
 }
 
 // ─── Focus Depth helper ──────────────────────────────────────────────────────
@@ -40,10 +40,6 @@ int _getLocalHour(int timestampMs) {
   return DateTime.fromMillisecondsSinceEpoch(timestampMs).hour;
 }
 
-// ─── Pickup penalty constant (matches TS) ─────────────────────────────────────
-
-const double pickupPenalty = 3.5;
-
 // ─── Main Cognitive Engine ───────────────────────────────────────────────────
 
 /// Run the full cognitive state machine over a day's worth of AppEvents.
@@ -62,131 +58,86 @@ CognitiveReport calculateCognitiveDebt(List<AppEvent> events) {
     );
   }
 
-  // Sort ascending by timestamp (defensive; callers should pre-sort)
-  final sorted = [...events]..sort((a, b) => a.timestamp - b.timestamp);
+  // Match the TS observation timeline: measured duration advances the
+  // residue clock but active samples do not generate focus rewards.
+  final observations = <({AppEvent event, int at})>[];
+  for (final event in events) {
+    if (event.eventType == EventType.switch_ ||
+        event.eventType == EventType.pickup) {
+      observations.add((event: event, at: event.timestamp));
+    } else if ((event.eventType == EventType.break_ &&
+            event.durationMs >= minBreakMs) ||
+        (event.eventType == EventType.active && event.durationMs > 0)) {
+      observations.add((event: event, at: event.timestamp + event.durationMs));
+    }
+  }
+  observations.sort((a, b) {
+    final byTime = a.at.compareTo(b.at);
+    if (byTime != 0) return byTime;
+    final byBreak = (b.event.eventType == EventType.break_ ? 1 : 0).compareTo(
+      a.event.eventType == EventType.break_ ? 1 : 0,
+    );
+    return byBreak != 0 ? byBreak : a.event.id.compareTo(b.event.id);
+  });
 
-  final startTs = sorted.first.timestamp;
-
-  final state = CognitiveState(
-    wmCapacity: wmInitial,
-    residue: 0,
-    focusDepth: 0,
-    lastSwitchTs: startTs,
-  );
-
+  var lastResidueTs = observations.isEmpty ? 0 : observations.first.at;
+  double residue = 0;
+  double wm = wmInitial;
   Category? lastCategory;
   DeviceType? lastDeviceType;
   double totalDebt = 0;
-
-  // Raw debt accumulated per hour (index = 0–23)
   final hourlyRaw = List<double>.filled(24, 0);
-
-  // Switch velocity window: keep last 5-min switch timestamps
   final recentSwitchTs = <int>[];
 
-  for (final event in sorted) {
-    final hour = _getLocalHour(event.timestamp);
+  for (final observation in observations) {
+    final event = observation.event;
+    final at = observation.at;
+    residue = decayResidue(residue, (at - lastResidueTs).toDouble());
+    lastResidueTs = at;
 
     if (event.eventType == EventType.switch_) {
-      final timeSinceLast = (event.timestamp - state.lastSwitchTs).toDouble();
-
-      // 1. Decay existing residue (replicating desktop parity)
-      state.residue = decayResidue(state.residue, timeSinceLast);
-
-      // 2. Context distance (switch cost)
-      final switchCost = lastCategory != null
-          ? (contextDistance[lastCategory]?[event.category] ?? 1.0)
-          : 1.0;
-
-      // 3. Cross-device multiplier: apply 2.2× when switching between phone and desktop
-      // This matches TS: isCrossDevice = prev.deviceType !== curr.deviceType
-      final isCrossDevice = lastDeviceType != null &&
-          lastDeviceType != event.deviceType;
-      final deviceMult = isCrossDevice ? crossDeviceMultiplier : 1.0;
-
-      // 4. Velocity multiplier (count switches in last 5 min)
-      final fiveMinAgo = event.timestamp - 5 * 60000;
-      recentSwitchTs.removeWhere((ts) => ts < fiveMinAgo);
+      final hour = _getLocalHour(event.timestamp);
+      final switchCost = lastCategory == null
+          ? 1.0
+          : contextDistance[lastCategory]?[event.category] ?? 1.0;
+      final windowStart = event.timestamp - fiveMinMs;
+      recentSwitchTs.removeWhere((ts) => ts < windowStart);
       recentSwitchTs.add(event.timestamp);
-      final switchesPerMin = recentSwitchTs.length / 5.0;
-      final velocityMult = computeVelocityMultiplier(switchesPerMin);
-
-      // 5. Adjusted switch cost: context distance × velocity × cross-device
-      final adjustedCost = switchCost * velocityMult * deviceMult;
-
-      // 6. Stack new residue on top of decayed old residue (use adjustedCost)
-      state.residue = applySwitch(state.residue, timeSinceLast, adjustedCost);
-
-      // 7. Deplete working memory
-      state.wmCapacity = updateWorkingMemory(
-        state.wmCapacity,
-        adjustedCost,
-      );
-
-      // 8. Reset focus depth on any switch
-      state.focusDepth = 0;
-
-      // 9. Compute debt contribution: cost amplified by residue
-      final debtContribution = adjustedCost * (1 + state.residue);
-      totalDebt += debtContribution;
-      hourlyRaw[hour] += debtContribution;
-
-      // 10. Update state
-      state.lastSwitchTs = event.timestamp;
+      final velocity = computeVelocityMultiplier(recentSwitchTs.length / 5.0);
+      final deviceMult =
+          lastDeviceType != null && lastDeviceType != event.deviceType
+          ? crossDeviceMultiplier
+          : 1.0;
+      final cost = switchCost * velocity * deviceMult;
+      residue = applySwitch(residue, 0, cost);
+      wm = updateWorkingMemory(wm, cost);
+      final debt = cost * (1 + residue);
+      totalDebt += debt;
+      hourlyRaw[hour] += debt;
       lastCategory = event.category;
       lastDeviceType = event.deviceType;
-    } else if (event.eventType == EventType.break_ ||
-        event.eventType == EventType.idle) {
-      // Reward verified break
-      state.wmCapacity = updateWorkingMemory(
-        state.wmCapacity,
-        0,
-        isBreak: true,
-      );
-      state.focusDepth = 0;
+    } else if (event.eventType == EventType.break_) {
+      wm = updateWorkingMemory(wm, 0, isBreak: true);
       lastCategory = null;
-      // Reset velocity window after a real break
+      lastDeviceType = null;
       recentSwitchTs.clear();
     } else if (event.eventType == EventType.pickup) {
-      // 3. Cross-device multiplier for pickups: phone pickup during desktop work
-      // In practice, pickup events only come from phone, so this applies when
-      // the previous event was from desktop (cross-device transition).
-      final isCrossDevice = lastDeviceType != null &&
-          lastDeviceType == DeviceType.desktop;
-      final deviceMult = isCrossDevice ? crossDeviceMultiplier : 1.0;
-
-      // Apply pickup penalty with cross-device multiplier
-      final pickupCost = pickupPenalty * deviceMult;
-      totalDebt += pickupCost;
-      hourlyRaw[hour] += pickupCost;
-
-      // Pickups also add residue (they're interruptions)
-      state.residue = applySwitch(state.residue, 0, pickupCost);
-    } else {
-      // eventType == uninterrupted active time (no switch)
-      // Check for sustained focus reward
-      final msSinceLast = event.timestamp - state.lastSwitchTs;
-      if (msSinceLast >= focusBuildThresholdMs && lastCategory != null) {
-        state.focusDepth = updateFocusDepth(
-          state.focusDepth,
-          msSinceLast,
-          lastCategory,
-        );
-        if (state.focusDepth > 0) {
-          state.wmCapacity = updateWorkingMemory(
-            state.wmCapacity,
-            0,
-            isSustainedFocus: true,
-          );
-        }
-      }
+      final hour = _getLocalHour(event.timestamp);
+      final cost =
+          pickupPenalty *
+          (lastDeviceType == DeviceType.desktop ? crossDeviceMultiplier : 1.0);
+      totalDebt += cost;
+      hourlyRaw[hour] += cost;
+      residue = applySwitch(residue, 0, cost);
     }
   }
 
   // ─── Normalise to 0-100 per hour ─────────────────────────────────────────
   final hourlyDebt = hourlyRaw
-      .map((raw) =>
-          ((raw / hourlyDebtThreshold) * 100).clamp(0, 100).roundToDouble())
+      .map(
+        (raw) =>
+            ((raw / hourlyDebtThreshold) * 100).clamp(0, 100).roundToDouble(),
+      )
       .toList();
 
   // Peak hour = hour with highest normalised load.
@@ -195,14 +146,15 @@ CognitiveReport calculateCognitiveDebt(List<AppEvent> events) {
     if (hourlyDebt[i] > hourlyDebt[peakLoadHour]) peakLoadHour = i;
   }
 
-  final cognitiveLoadPct =
-      ((totalDebt / dailyDebtThreshold) * 100).clamp(0, 100).roundToDouble();
+  final cognitiveLoadPct = ((totalDebt / dailyDebtThreshold) * 100)
+      .clamp(0, 100)
+      .roundToDouble();
 
   return CognitiveReport(
     cognitiveDebt: (totalDebt * 10).roundToDouble() / 10,
     cognitiveLoadPct: cognitiveLoadPct,
-    wmCapacityRemaining: state.wmCapacity,
-    residueAtEOD: (state.residue * 1000).roundToDouble() / 1000,
+    wmCapacityRemaining: wm.roundToDouble(),
+    residueAtEOD: (residue * 1000).roundToDouble() / 1000,
     hourlyDebt: hourlyDebt,
     peakLoadHour: peakLoadHour,
   );

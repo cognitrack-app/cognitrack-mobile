@@ -30,6 +30,14 @@ void main() {
     expect(day.desktopDeviceHours, 1);
     expect(day.pickups, 1);
     expect(day.hourlySwitches[9], 13);
+    expect(fixture()['metric_model_revision'], '4c.1');
+    expect((fixture()['source_coverage'] as Map)['agent_model_versions'], [
+      '4c.1',
+    ]);
+    expect(
+      (fixture()['source_coverage'] as Map)['observed_desktop_tab_switches'],
+      2,
+    );
     expect(day.hourlyLoad[9], 58);
     expect(day.historyDates(30).first, '2026-11-24');
     expect(day.historyLoads(30)[7], 39);
@@ -121,6 +129,16 @@ void main() {
       expect(dashboard.wmCapacity, 80);
       expect(dashboard.monthlyLoadValues[7], 39);
       expect(analytics.todayHourlyBars[9], 13);
+      final missing = fixture()
+        ..['working_memory_neural_noise_index'] = null
+        ..['recovery_coefficient_by_period'] = {'morning': 42, 'noon': null};
+      streams[date]!.add(
+        DerivedSnapshot(missing, documentDate: date, fromCache: true),
+      );
+      await flush();
+      expect(analytics.neuralNoise, isNull);
+      expect(analytics.serverRecoveryCoefficients['morning'], 42);
+      expect(analytics.serverRecoveryCoefficients['noon'], isNull);
       expect(recovery.hasObservedMetrics, isTrue);
       expect(
         recovery.debtArcPoints[9],

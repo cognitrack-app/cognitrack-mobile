@@ -7,7 +7,7 @@ import 'constants.dart';
 
 /// Exponential decay of attention residue over time.
 /// R(dt) = residue * e^(-dt / tauMs)
-/// At dt = 23 min: R ≈ 0.05 (5% residue = fully recovered)
+/// At dt = 23 min: R ≈ 0.05 (5% of starting modeled residue)
 double decayResidue(double residue, double deltaMs) {
   if (deltaMs <= 0) return residue;
   return residue * exp(-deltaMs / tauMs);

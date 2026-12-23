@@ -221,9 +221,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Neural Noise', style: AppTextStyles.body),
+                Text(p.live ? 'Switch intensity index' : 'Neural Noise', style: AppTextStyles.body),
                 Row(children: [
-                  Text('${p.neuralNoise.toStringAsFixed(1)} (index)',
+                  Text(p.neuralNoise == null ? '—' : '${p.neuralNoise!.toStringAsFixed(1)} (index)',
                       style: AppTextStyles.cardTitle
                           .copyWith(color: AppColors.red)),
                   const SizedBox(width: 4),
@@ -244,12 +244,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 12, AppSpacing.lg, 0),
       child: NtCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Recovery Coefficient', style: AppTextStyles.sectionHead),
+          Text(p.live ? 'Inverse load index' : 'Recovery Coefficient', style: AppTextStyles.sectionHead),
           const SizedBox(height: 4),
-          Text(p.live ? 'Model coefficients by time period' : 'Demo efficiency before vs after recess',
+          Text(p.live ? 'Positive-load hours only; not measured recovery' : 'Demo efficiency before vs after recess',
               style: AppTextStyles.body),
           const SizedBox(height: AppSpacing.sm),
-          Row(
+          if (!p.live) Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               _legendDot(AppColors.chartGray, 'Pre-Break'),

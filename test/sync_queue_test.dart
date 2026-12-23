@@ -200,10 +200,11 @@ void main() {
       expect((await store.getDailyMetrics(today))!.synced, 0);
     },
   );
-  test('ready historical queue flushes even on a day without events', () async {
+  test('ready legacy historical queue flushes without relabeling its model', () async {
     await enqueue(jsonEncode(payload.toFirestore()));
     await engine.syncNow();
     expect(client.delivered.single.toFirestore(), payload.toFirestore());
+    expect(client.delivered.single.cognitiveModelVersion, isNull);
     expect(await store.getAllPendingSyncs(), isEmpty);
   });
   test('failed upload retains the exact payload and schedules retry', () async {

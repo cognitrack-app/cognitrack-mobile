@@ -37,7 +37,7 @@ class FragmentationReport {
 ///   - desktop load > 30%
 ///
 /// This detects hours where the user was meaningfully engaged on BOTH
-/// devices simultaneously, which is the primary fragmentation signal.
+/// devices within the same hourly bucket. This is not a measurement of concurrent use.
 FragmentationReport computeDualDeviceFragmentation(FragmentationInput input) {
   int dualActiveHours = 0;
   int peakOverlapHour = 0;
