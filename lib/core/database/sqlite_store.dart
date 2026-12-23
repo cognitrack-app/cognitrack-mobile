@@ -162,7 +162,15 @@ class PendingSyncRow {
 class SQLiteStore {
   final String _dbName;
   final AccountSession? account;
-  static const _dbVersion = 2;
+
+  /// v2 (Phase 3C): `app_events.captureId` + `capture_days` watermark table
+  ///   for verified Android capture spans.
+  /// v3 (Phase 3D): `manual_sessions` — user-logged focus/break sessions
+  ///   stored separately from auto-measured `app_events` so manual entries
+  ///   can never distort cognitive metrics (switch counts, screen time,
+  ///   break extraction).
+  /// v4 repairs either pre-merge v2 lineage and a partially migrated v3.
+  static const _dbVersion = 4;
 
   Database? _db;
   Future<Database>? _opening;
@@ -207,9 +215,7 @@ class SQLiteStore {
       // Account switches may reopen the same owner while an older handle closes.
       singleInstance: account == null && _dbName != inMemoryDatabasePath,
       onCreate: _onCreate,
-      onUpgrade: (db, oldVersion, newVersion) async {
-        if (oldVersion < 2) await _addCaptureTables(db);
-      },
+      onUpgrade: _onUpgrade,
       // onConfigure fires BEFORE onCreate/onUpgrade and outside any transaction,
       // which is the ONLY safe place to run PRAGMA statements in sqflite.
       // Running PRAGMA journal_mode=WAL inside onCreate or onOpen throws:
@@ -295,17 +301,90 @@ class SQLiteStore {
         status        TEXT    NOT NULL DEFAULT 'pending' -- pending/synced/failed
       )
     ''');
+
+    await _createManualSessionsTable(db);
+  }
+
+  /// Two development branches previously used v2 for different schemas.
+  /// Inspect actual columns/tables, not the version number, to converge
+  /// both lineages (and an already attempted v3) without losing user data.
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 4) {
+      await _addCaptureTables(db);
+      await _createManualSessionsTable(db);
+    }
+  }
+
+  static Future<void> _createManualSessionsTable(Database db) async {
+    // ── Manual sessions (user-logged; NEVER mixed into app_events) ────────
+    // Phase 3D: previously ManualSessionLogger inserted synthetic 'switch'
+    // and 'idle' rows into app_events, which fabricated context switches,
+    // screen time, and break/recovery events in the cognitive engine.
+    // Manual entries now live here and are excluded from auto metrics.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS manual_sessions (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        date            TEXT    NOT NULL,             -- YYYY-MM-DD (local)
+        kind            TEXT    NOT NULL,             -- 'focus' | 'break'
+        startMs         INTEGER NOT NULL,             -- Unix ms
+        endMs           INTEGER NOT NULL,             -- Unix ms
+        durationMinutes INTEGER NOT NULL,
+        createdAt       INTEGER NOT NULL              -- Unix ms
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_manual_sessions_date
+        ON manual_sessions(date)
+    ''');
+  }
+
+  // ── Manual Sessions ────────────────────────────────────────────────────────
+
+  /// Insert a user-logged session. Never touches app_events or daily_metrics.
+  Future<void> insertManualSession({
+    required String date,
+    required String kind,
+    required int startMs,
+    required int endMs,
+    required int durationMinutes,
+  }) async {
+    final db = await _database;
+    await db.insert('manual_sessions', {
+      'date': date,
+      'kind': kind,
+      'startMs': startMs,
+      'endMs': endMs,
+      'durationMinutes': durationMinutes,
+      'createdAt': DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  /// All manual sessions for a local date (YYYY-MM-DD), oldest first.
+  Future<List<Map<String, Object?>>> getManualSessionsForDate(
+    String date,
+  ) async {
+    final db = await _database;
+    final rows = await db.query(
+      'manual_sessions',
+      where: 'date = ?',
+      whereArgs: [date],
+      orderBy: 'startMs ASC',
+    );
+    return rows;
   }
 
   // ── Raw Events ─────────────────────────────────────────────────────────────
 
   Future<void> _addCaptureTables(Database db) async {
-    await db.execute('ALTER TABLE app_events ADD COLUMN captureId TEXT');
+    final columns = await db.rawQuery('PRAGMA table_info(app_events)');
+    if (!columns.any((c) => c['name'] == 'captureId')) {
+      await db.execute('ALTER TABLE app_events ADD COLUMN captureId TEXT');
+    }
     await db.execute(
-      'CREATE UNIQUE INDEX idx_capture_id ON app_events(captureId)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_capture_id ON app_events(captureId)',
     );
     await db.execute(
-      'CREATE TABLE capture_days (date TEXT PRIMARY KEY, lastId INTEGER NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS capture_days (date TEXT PRIMARY KEY, lastId INTEGER NOT NULL)',
     );
   }
 

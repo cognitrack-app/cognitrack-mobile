@@ -21,9 +21,18 @@ class DeviceActivityMonitorExtension: DeviceActivityMonitor {
     private let appGroupId = "group.cognitrack"
     private let defaultsKey = "device_activity_events"
     
-    // Minimum interval between writes to avoid excessive I/O
-    private let minWriteInterval: TimeInterval = 30.0
-    private var lastWriteTime: Date = Date.distantPast
+    // Phase 3D fix: the previous 30-second write throttle SILENTLY DROPPED
+    // any callback that arrived inside the window (`guard ... else { return }`),
+    // losing interval boundaries and threshold events. DeviceActivityMonitor
+    // callbacks are low-frequency (interval start/end + threshold, at most a
+    // handful per day per activity), so an immediate atomic write per event
+    // is cheap and lossless. Do not reintroduce a dropping throttle.
+    //
+    // Note on the recorded fields: the DeviceActivityMonitor API provides no
+    // per-callback duration or app attribution — `duration` stays 0 and
+    // `applicationToken` stays nil BY DESIGN. Consumers must derive durations
+    // from intervalStart/intervalEnd timestamp pairs. Automated per-app usage
+    // arrives via the iOS 26.4+ Screen Time export API (Phase 3D.3), not here.
 
     override func intervalDidStart(for activity: DeviceActivityName) {
         super.intervalDidStart(for: activity)
@@ -88,9 +97,8 @@ class DeviceActivityMonitorExtension: DeviceActivityMonitor {
     
     private func appendEvent(_ event: DeviceActivityEvent) {
         let now = Date()
-        guard now.timeIntervalSince(lastWriteTime) >= minWriteInterval else { return }
-        lastWriteTime = now
-        
+        // Phase 3D: every callback is persisted — no dropping throttle.
+
         guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) else {
             os_log("Failed to get App Group container URL", log: logger, type: .error)
             return

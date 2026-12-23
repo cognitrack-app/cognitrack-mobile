@@ -1,3 +1,17 @@
+/// Manual session logger (iOS fallback tracking) — Phase 3D separated storage.
+///
+/// BEFORE: logFocusSession()/logBreakSession() inserted synthetic `switch`
+/// and `idle` rows into `app_events`. Those rows were indistinguishable from
+/// machine-measured activity, so every manual entry fabricated a context
+/// switch (switch counts, velocity, cognitive debt), screen time, and a
+/// break/recovery event in the cognitive engine.
+///
+/// NOW: manual entries are stored in the dedicated `manual_sessions` table
+/// (schema v2) and are NEVER read by the cognitive engine, the payload
+/// builder, or break extraction. Auto-measured metrics and user-logged
+/// sessions are strictly separated.
+library;
+
 import 'package:flutter/foundation.dart';
 import '../../core/database/sqlite_store.dart';
 
@@ -10,64 +24,33 @@ class ManualSessionLogger {
   }
 
   /// Returns true when the logger is permitted to operate.
-  /// The manual-entry scaffold needs no special system permissions,
-  /// so this always returns true. Wire a real check here when Screen Time
-  /// API or notification permissions are required.
+  /// Manual entry needs no system permissions (it is not Screen Time
+  /// collection), so this always returns true.
   Future<bool> hasPermission() async => true;
 
-  Future<void> logFocusSession(int durationMinutes) async {
-    final end = DateTime.now().millisecondsSinceEpoch;
-    final start = end - (durationMinutes * 60000);
+  /// Log a manual focus session (e.g. deep-work block tracked on device).
+  Future<void> logFocusSession(int durationMinutes) =>
+      _log('focus', durationMinutes);
 
-    // Insert synthetic events for the session
-    await store.insertEvent(RawEventInsert(
-      timestamp: start,
-      appId: 'manual.focus', // Distinct appId for manual focus sessions
-      category: 'productive',
-      eventType: 'switch',
-      durationMs: durationMinutes * 60000,
-      deviceType: 'phone',
-    ));
-    // Insert the end-of-session idle marker.
-    // IMPORTANT:
-    //   eventType must be 'idle' (not 'switch') so the cognitive engine
-    //   applies wmBreakGain and resets the velocity window. Using 'switch'
-    //   adds a spurious switch cost to every manually logged session.
-    //
-    //   category must be a valid Category enum value. 'idle' is NOT in the
-    //   enum — Category.fromString('idle') falls through to Category.tools,
-    //   corrupting the category breakdown. For idle events the category field
-    //   is semantically irrelevant; 'productive' is used as a neutral value.
-    await store.insertEvent(RawEventInsert(
-      timestamp: end,
-      appId: 'idle',
-      category: 'productive',
-      eventType: 'idle',
-      durationMs: 0,
-      deviceType: 'phone',
-    ));
-  }
+  /// Log a manual break session (user-initiated break).
+  Future<void> logBreakSession(int durationMinutes) =>
+      _log('break', durationMinutes);
 
-  /// Log a manual break session (e.g., user-initiated break).
-  Future<void> logBreakSession(int durationMinutes) async {
-    final end = DateTime.now().millisecondsSinceEpoch;
-    final start = end - (durationMinutes * 60000);
+  Future<void> _log(String kind, int durationMinutes) async {
+    if (durationMinutes <= 0) return;
+    final end = DateTime.now();
+    final start = end.subtract(Duration(minutes: durationMinutes));
+    final date =
+        '${start.year.toString().padLeft(4, '0')}-'
+        '${start.month.toString().padLeft(2, '0')}-'
+        '${start.day.toString().padLeft(2, '0')}';
 
-    await store.insertEvent(RawEventInsert(
-      timestamp: start,
-      appId: 'manual.break',
-      category: 'productive',
-      eventType: 'switch',
-      durationMs: durationMinutes * 60000,
-      deviceType: 'phone',
-    ));
-    await store.insertEvent(RawEventInsert(
-      timestamp: end,
-      appId: 'idle',
-      category: 'productive',
-      eventType: 'idle',
-      durationMs: 0,
-      deviceType: 'phone',
-    ));
+    await store.insertManualSession(
+      date: date,
+      kind: kind,
+      startMs: start.millisecondsSinceEpoch,
+      endMs: end.millisecondsSinceEpoch,
+      durationMinutes: durationMinutes,
+    );
   }
 }

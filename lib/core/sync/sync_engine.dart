@@ -31,6 +31,34 @@ import 'firestore_client.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+/// Outcome of a single [SyncEngine.syncNow] attempt (Phase 3D.6).
+///
+/// Returned instead of `void` so callers — especially the iOS BGAppRefresh
+/// bridge — can report meaningful success/failure to the operating system
+/// instead of assuming success. Offline-first semantics: persisting a
+/// snapshot for later retry counts as a *completed* background task
+/// ([queuedForRetry]), not a failure.
+enum SyncResult {
+  /// Data was delivered to Firestore, or there was nothing to sync.
+  synced,
+
+  /// Snapshot persisted locally; upload deferred — the durable outbox
+  /// will retry with backoff. The background task may complete.
+  queuedForRetry,
+
+  /// Demo flavor — no cloud writes are performed by design.
+  skippedDemo,
+
+  /// No authenticated account session is bound to this engine.
+  unauthenticated,
+
+  /// A sync is already in flight, or the engine is stopped.
+  busy,
+
+  /// An unexpected error occurred; details in SyncHealthMetrics.lastError.
+  error,
+}
+
 /// Sync health metrics for observability
 class SyncHealthMetrics {
   final DateTime? lastSyncAt;
@@ -271,15 +299,19 @@ class SyncEngine with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused ||
+        (!_isAndroid && state == AppLifecycleState.resumed)) {
       // didChangeAppLifecycleState cannot be async, so we attach an error
       // handler inline. An unhandled exception inside syncNow() would otherwise
       // become an uncaught zone error crashing the dart:async error handler.
+      // The handler must return a SyncResult (Phase 3D.6): a void-returning
+      // handler on Future<SyncResult> throws a TypeError at runtime instead
+      // of handling the error.
       unawaited(
-        syncNow().catchError(
-          (Object e, StackTrace st) =>
-              debugPrint('[SyncEngine] paused sync error: $e\n$st'),
-        ),
+        syncNow().catchError((Object e, StackTrace st) {
+          debugPrint('[SyncEngine] lifecycle sync error: $e\n$st');
+          return SyncResult.error;
+        }),
       );
     }
   }
@@ -290,15 +322,18 @@ class SyncEngine with WidgetsBindingObserver {
 
   /// Compute today's metrics from local SQLite events and push to Firestore.
   /// Called by timer, lifecycle paused, and manual refresh.
-  /// No-op in demo mode — metrics are pre-seeded, no Firestore writes needed.
-  Future<void> syncNow() async {
+  ///
+  /// Returns an honest [SyncResult] (Phase 3D.6) so background callers can
+  /// report real outcomes to the OS. Demo mode performs no cloud writes.
+  Future<SyncResult> syncNow() async {
     // Demo guard: skip all Firestore writes in demo flavor.
     if (_isDemo) {
       debugPrint('[SyncEngine] demo mode — syncNow() skipped.');
-      return;
+      return SyncResult.skippedDemo;
     }
+    if (!_client.isAuthenticated) return SyncResult.unauthenticated;
     // B1 FIX: early-exit if a sync is already in progress.
-    if (!_client.isAuthenticated || _isSyncing || _stopped) return;
+    if (_isSyncing || _stopped) return SyncResult.busy;
     _isSyncing = true;
     _emitMetrics();
 
@@ -318,7 +353,8 @@ class SyncEngine with WidgetsBindingObserver {
       await _beforeSync?.call();
       final dirty = await _store.pendingCaptureDays();
       for (final date in {...dirty.keys, today}) {
-        if (_stopped || !_client.isAuthenticated) return;
+        if (_stopped) return SyncResult.busy;
+        if (!_client.isAuthenticated) return SyncResult.unauthenticated;
         final events = await _store.getEventsForDate(date);
         if (events.isEmpty) continue;
         final payload = await _buildPayload(date, events);
@@ -334,10 +370,22 @@ class SyncEngine with WidgetsBindingObserver {
         }
       }
       // Retry older rows even when the new day has no activity yet.
-      if (await _flushPendingQueue()) _successfulSyncsToday++;
+      final delivered = await _flushPendingQueue();
+      if (delivered) _successfulSyncsToday++;
+
+      if (_stopped) return SyncResult.busy;
+      if (!_client.isAuthenticated) return SyncResult.unauthenticated;
+      // A partial upload is not a completed cloud sync. Retried rows must
+      // remain visible even if another date was successfully acknowledged.
+      final remaining = await _store.getAllPendingSyncs();
+      if (remaining.any((row) => row.status == 'failed')) {
+        return SyncResult.error;
+      }
+      return remaining.isEmpty ? SyncResult.synced : SyncResult.queuedForRetry;
     } catch (e) {
       _lastError = e.toString();
       debugPrint('[SyncEngine] sync failed: $e');
+      return SyncResult.error;
     } finally {
       _lastSyncAttemptAt = DateTime.now();
       _lastSyncDuration = DateTime.now().difference(syncStart);
