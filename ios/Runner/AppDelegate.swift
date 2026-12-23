@@ -84,8 +84,18 @@ import BackgroundTasks
         task.expirationHandler = { finish(false) }
         let channel = FlutterMethodChannel(name: "com.cognitrack/sync", binaryMessenger: controller.binaryMessenger)
         channel.invokeMethod("triggerBackgroundSync", arguments: nil) { result in
-            // Missing handlers (including demo) are not successful syncs.
-            finish(!(result is FlutterError) && (result as AnyObject?) !== FlutterMethodNotImplemented)
+            // Phase 3D.6: Dart returns the honest SyncResult name
+            // ("synced", "queuedForRetry", "skippedDemo", "unauthenticated",
+            // "busy", "error") or a FlutterError. Only outcomes where the
+            // task actually did its job count as success — a queued-for-retry
+            // snapshot is a completed task (the durable outbox owns the
+            // retry), while unauthenticated/busy/error let iOS reschedule.
+            if result is FlutterError {
+                finish(false)
+                return
+            }
+            let outcome = (result as? String) ?? ""
+            finish(["synced", "queuedForRetry", "skippedDemo"].contains(outcome))
         }
     }
 }
