@@ -21,7 +21,18 @@ import BackgroundTasks
             DispatchQueue.main.async { self.handleBackgroundSync(task: refresh) }
         }
         
-        return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+        let launched = super.application(application, didFinishLaunchingWithOptions: launchOptions)
+        
+        // Phase 3D: register the Screen Time authorization probe once the
+        // Flutter view controller exists (super.application creates
+        // window/rootViewController). If it is missing the Dart side sees
+        // MissingPluginException and degrades to "unsupported" — honest
+        // failure instead of a fabricated "granted".
+        if let controller = window?.rootViewController as? FlutterViewController {
+            ScreenTimeAuthorization.register(on: controller)
+        }
+        
+        return launched
     }
 
     // ── iOS foreground sync ───────────────────────────────────────────────
