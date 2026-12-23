@@ -10,8 +10,8 @@ import FamilyControls
 /// unconditional "iOS always granted" assumption in PermissionsProvider.
 ///
 /// Every API used below was verified against the local iOS 27.2 SDK
-/// swiftinterface and is availability-guarded for the iOS 13.0 deployment
-/// target:
+/// swiftinterface and is availability-guarded for the iOS 15.0 deployment
+/// target (raised from 13.0 in Phase 3D — Xcode 27 rejects < 15.0):
 /// - AuthorizationCenter.authorizationStatus          (iOS 15+)
 /// - AuthorizationStatus.approvedWithDataAccess       (iOS 26.4+)
 /// - AuthorizationCenter.requestAuthorization(for:)   (iOS 16+)

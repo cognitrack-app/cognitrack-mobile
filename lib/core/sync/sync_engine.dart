@@ -303,10 +303,15 @@ class SyncEngine with WidgetsBindingObserver {
       // didChangeAppLifecycleState cannot be async, so we attach an error
       // handler inline. An unhandled exception inside syncNow() would otherwise
       // become an uncaught zone error crashing the dart:async error handler.
+      // The handler must return a SyncResult (Phase 3D.6): a void-returning
+      // handler on Future<SyncResult> throws a TypeError at runtime instead
+      // of handling the error.
       unawaited(
         syncNow().catchError(
-          (Object e, StackTrace st) =>
-              debugPrint('[SyncEngine] paused sync error: $e\n$st'),
+          (Object e, StackTrace st) {
+            debugPrint('[SyncEngine] paused sync error: $e\n$st');
+            return SyncResult.error;
+          },
         ),
       );
     }
@@ -350,7 +355,8 @@ class SyncEngine with WidgetsBindingObserver {
       await _beforeSync?.call();
       final dirty = await _store.pendingCaptureDays();
       for (final date in {...dirty.keys, today}) {
-        if (_stopped || !_client.isAuthenticated) return;
+        if (_stopped) return SyncResult.busy;
+        if (!_client.isAuthenticated) return SyncResult.unauthenticated;
         final events = await _store.getEventsForDate(date);
         if (events.isEmpty) continue;
         final payload = await _buildPayload(date, events);

@@ -5,6 +5,7 @@ library;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import '../cognitive_engine/models.dart';
 import '../account/account_session.dart';
 
@@ -94,16 +95,63 @@ class FirestoreClient {
   /// (see the coordinated cognitrack PR, repair/p03d-sync-schema).
   Future<void> writePhoneMetrics(PhoneSyncPayload payload) async {
     final uid = _requireOwner(payload.deviceId);
-
-    await _firestore!
+    final deviceKey = sanitizeFirestoreKey(payload.deviceId);
+    final docRef = _firestore!
         .collection('users')
         .doc(uid)
         .collection('sessions')
-        .doc(payload.date)
-        .set(
-          buildPhoneMetricsWrite(uid, payload),
-          SetOptions(merge: true),
+        .doc(payload.date);
+
+    // Stale-write guard (Phase 3D review): the offline outbox can replay an
+    // OLDER snapshot after a newer one already landed (e.g. queue retry after
+    // a direct sync, or a restored backup). A plain merge write would let the
+    // stale payload clobber the newer summary. The transaction reads the
+    // current document first and skips the write when the legacy mirror or
+    // this device's map entry is already strictly newer. Skipping is safe:
+    // the newer data is already in the cloud, so the stale queue row is
+    // correctly acknowledged and dropped by the caller.
+    await _firestore.runTransaction((txn) async {
+      final ownerUid = _requireOwner(payload.deviceId);
+      final snapshot = await txn.get(docRef);
+      final existing = snapshot.data();
+      if (existing != null &&
+          _hasNewerSnapshot(existing, deviceKey, payload.lastUpdated)) {
+        debugPrint(
+          '[FirestoreClient] stale snapshot skipped for ${payload.date} '
+          'device=$deviceKey (newer data already stored)',
         );
+        return;
+      }
+      txn.set(
+        docRef,
+        buildPhoneMetricsWrite(ownerUid, payload),
+        SetOptions(merge: true),
+      );
+    });
+  }
+
+  /// True when the document's legacy `phoneMetrics` mirror or this device's
+  /// `phoneMetricsByDevice` entry carries a strictly newer `lastUpdated`
+  /// than [incomingIso]. Malformed/missing timestamps never count as newer.
+  static bool _hasNewerSnapshot(
+    Map<String, dynamic> existing,
+    String deviceKey,
+    String incomingIso,
+  ) {
+    final incoming = DateTime.tryParse(incomingIso);
+    if (incoming == null) return false;
+
+    bool isStrictlyNewer(Object? node) {
+      if (node is! Map) return false;
+      final ts = node['lastUpdated'];
+      if (ts is! String) return false;
+      final parsed = DateTime.tryParse(ts);
+      return parsed != null && parsed.isAfter(incoming);
+    }
+
+    final byDevice = existing['phoneMetricsByDevice'];
+    return isStrictlyNewer(existing['phoneMetrics']) ||
+        isStrictlyNewer(byDevice is Map ? byDevice[deviceKey] : null);
   }
 
   // ── Device registration ────────────────────────────────────────────────────

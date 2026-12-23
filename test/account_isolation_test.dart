@@ -15,33 +15,39 @@ import 'package:cognitrack_mobile/core/sync/firestore_client.dart';
 import 'package:cognitrack_mobile/core/sync/sync_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// sqflite also exports a `Transaction` type; hide it so the
+// cloud_firestore Transaction used by the recording doubles is unambiguous.
+import 'package:sqflite_common_ffi/sqflite_ffi.dart' hide Transaction;
 
-PhoneSyncPayload payload(String deviceId) => PhoneSyncPayload(
-  date: '2025-01-01',
-  deviceId: deviceId,
-  platform: 'android',
-  cognitiveDebt: 5,
-  cognitiveLoadPct: 5,
-  wmCapacityRemaining: 95,
-  residueAtEOD: 0,
-  totalScreenTime: 1,
-  totalSwitches: 2,
-  totalPickups: 1,
-  switchVelocityPeak: 1,
-  categoryBreakdown: const CategoryBreakdown(
-    productive: 100,
-    tools: 0,
-    entertainment: 0,
-    social: 0,
-    passiveWaste: 0,
-  ),
-  peakLoadHour: 10,
-  hourlyLoad: List.filled(24, 0),
-  lastUpdated: '2025-01-01T10:00:00Z',
-  timezone: 'Europe/Copenhagen',
-  schemaVersion: 2,
-);
+PhoneSyncPayload payload(
+  String deviceId, {
+  String lastUpdated = '2025-01-01T10:00:00Z',
+}) =>
+    PhoneSyncPayload(
+      date: '2025-01-01',
+      deviceId: deviceId,
+      platform: 'android',
+      cognitiveDebt: 5,
+      cognitiveLoadPct: 5,
+      wmCapacityRemaining: 95,
+      residueAtEOD: 0,
+      totalScreenTime: 1,
+      totalSwitches: 2,
+      totalPickups: 1,
+      switchVelocityPeak: 1,
+      categoryBreakdown: const CategoryBreakdown(
+        productive: 100,
+        tools: 0,
+        entertainment: 0,
+        social: 0,
+        passiveWaste: 0,
+      ),
+      peakLoadHour: 10,
+      hourlyLoad: List.filled(24, 0),
+      lastUpdated: lastUpdated,
+      timezone: 'Europe/Copenhagen',
+      schemaVersion: 2,
+    );
 
 class SessionTransport implements FirestoreClient {
   final AccountSession session;
@@ -121,9 +127,62 @@ class RecordingFirestore extends Fake implements FirebaseFirestore {
   String? writtenPath;
   Map<String, dynamic>? writtenData;
   SetOptions? writtenOptions;
+
+  /// Simulated server-side document state for transaction reads (stale-write
+  /// guard tests). Null = document does not exist yet.
+  Map<String, dynamic>? existingDocument;
+
   @override
   CollectionReference<Map<String, dynamic>> collection(String path) =>
       RecordingCollection(this, path);
+
+  @override
+  Future<T> runTransaction<T>(
+    Future<T> Function(Transaction txn) transactionHandler, {
+    Duration timeout = const Duration(seconds: 30),
+    int maxAttempts = 5,
+  }) async {
+    return transactionHandler(RecordingTransaction(this));
+  }
+}
+
+/// Minimal in-memory [Transaction] double: reads return the configured
+/// [RecordingFirestore.existingDocument]; writes record into the same
+/// capture fields as [RecordingDocument.set].
+// ignore: subtype_of_sealed_class
+class RecordingTransaction extends Fake implements Transaction {
+  RecordingTransaction(this.firestore);
+  final RecordingFirestore firestore;
+
+  @override
+  Future<DocumentSnapshot<T>> get<T>(
+    DocumentReference<T> documentReference,
+  ) async {
+    return RecordingSnapshot(firestore.existingDocument) as DocumentSnapshot<T>;
+  }
+
+  @override
+  Transaction set<T>(
+    DocumentReference<T> documentReference,
+    T data, [
+    SetOptions? options,
+  ]) {
+    firestore.writtenPath = documentReference.path;
+    firestore.writtenData = data as Map<String, dynamic>;
+    firestore.writtenOptions = options;
+    return this;
+  }
+}
+
+// ignore: subtype_of_sealed_class
+class RecordingSnapshot extends Fake
+    implements DocumentSnapshot<Map<String, dynamic>> {
+  RecordingSnapshot(this._data);
+  final Map<String, dynamic>? _data;
+  @override
+  bool get exists => _data != null;
+  @override
+  Map<String, dynamic>? data() => _data;
 }
 
 // Test double only; SDK Query is sealed to prevent production substitution.
@@ -608,6 +667,58 @@ void main() {
         'phoneMetricsByDevice': {'device-A': p.toFirestore()},
       });
       expect(firestore.writtenOptions?.merge, isTrue);
+    },
+  );
+
+  test(
+    'stale replayed snapshot never regresses a newer stored summary',
+    () async {
+      final auth = FakeAuth()..currentUser = FakeUser('A');
+      final session = AccountSession(
+        uid: 'A',
+        deviceId: 'device-A',
+        currentUid: () => 'A',
+      );
+      final firestore = RecordingFirestore()
+        ..existingDocument = {
+          'phoneMetricsByDevice': {
+            'device-A': {'lastUpdated': '2025-01-01T09:00:00Z'},
+          },
+        };
+      final client = FirestoreClient(
+        session: session,
+        auth: auth,
+        firestore: firestore,
+      );
+
+      // Older replay (08:00Z) against stored 09:00Z → skipped entirely.
+      await client.writePhoneMetrics(
+        payload('device-A', lastUpdated: '2025-01-01T08:00:00Z'),
+      );
+      expect(firestore.writtenData, isNull);
+
+      // Equal timestamp → idempotent replacement proceeds.
+      await client.writePhoneMetrics(
+        payload('device-A', lastUpdated: '2025-01-01T09:00:00Z'),
+      );
+      expect(firestore.writtenData, isNotNull);
+
+      // Newer snapshot (10:00Z) → proceeds and would overwrite.
+      firestore.writtenData = null;
+      await client.writePhoneMetrics(
+        payload('device-A', lastUpdated: '2025-01-01T10:00:00Z'),
+      );
+      expect(firestore.writtenData, isNotNull);
+
+      // Legacy mirror newer than the device entry → also skipped.
+      firestore.writtenData = null;
+      firestore.existingDocument = {
+        'phoneMetrics': {'lastUpdated': '2025-01-01T11:00:00Z'},
+      };
+      await client.writePhoneMetrics(
+        payload('device-A', lastUpdated: '2025-01-01T10:00:00Z'),
+      );
+      expect(firestore.writtenData, isNull);
     },
   );
 

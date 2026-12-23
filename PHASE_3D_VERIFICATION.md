@@ -2,9 +2,11 @@
 
 **Status (2026-12-23): Dart tests, static analysis, iOS Swift type-check, and a full in-project Xcode build (arm64 simulator, signing disabled) verified. Physical-device Screen Time gates, entitlement provisioning, and the iOS 26.4 export ingestion (3D.3) remain open. Not approved for production deployment.**
 
-Baseline: `74f02b5` (`origin/main`, PR #7 merge of Phase 2A account isolation). Branch: `repair/p03d-ios-capture`. Scope: `cognitrack-mobile` only; the Firestore schema/rules/Cloud-Functions side is the coordinated core PR `cognitrack-app/cognitrack` branch `repair/p03d-sync-schema`.
+Baseline: this branch was created from `74f02b5` (`origin/main` at fetch time, PR #7 / Phase 2A) and has since **merged `origin/main` `91a887b`** (PR #8 / Phase 3C Android capture). Branch: `repair/p03d-ios-capture`. Scope: `cognitrack-mobile` only; the Firestore schema/rules/Cloud-Functions side is the coordinated core PR `cognitrack-app/cognitrack` branch `repair/p03d-sync-schema`.
 
-> **Planning-document correction (verified, not assumed):** the Phase 3D planning doc referenced a "Phase 3C usage-event pipeline", commit `54c338f`, and "77 Phase 3C tests". **None of these exist** in any local or remote branch of any of the three repositories (checked via `git log --all`, `git cat-file`, `git ls-tree`). Actual history: Phase 1B (PR #6) → Phase 2A (PR #7). The doc's *problem list*, however, was verified claim-by-claim against the code and is accurate — every "confirmed problem" it listed was reproduced in source except two already-fixed items (the AppDelegate BG-task handler and the `registerDevice` demo guard were repaired in Phase 1B/2A).
+> **Baseline correction (recorded after external review):** the Phase 3D planning doc referenced a "Phase 3C usage-event pipeline" and commit `54c338f`. At the time of this branch's initial fetch (2026-12-23 ~03:00 UTC) those refs did not exist in the remote — `origin/main` was `74f02b5` and no `repair/p03c-*` branch was listed. Phase 3C was subsequently pushed and merged as PR #8 (`91a887b`, containing `54c338f`); this branch now merges it. The original claim that the refs "do not exist in any local or remote branch" was accurate at fetch time but is superseded. The doc's *problem list* was verified claim-by-claim against the code and is accurate — every "confirmed problem" it listed was reproduced in source except two already-fixed items (the AppDelegate BG-task handler and the `registerDevice` demo guard were repaired in Phase 1B/2A).
+>
+> **Schema convergence:** Phase 3C introduced SQLite schema v2 (`app_events.captureId` + `capture_days`); Phase 3D introduced v2 (`manual_sessions`) independently. Resolved by merging: **v3** with an ordered migration chain v1→v2 (capture tables, Phase 3C) →v3 (`manual_sessions`, Phase 3D), so databases from either lineage converge.
 
 ## What changed
 
@@ -72,3 +74,6 @@ Cognitive-load calculation changes and scientific validation (3D.4 engine work b
 | `5829910` | Device-scoped `phoneMetricsByDevice` writes (mobile side + tests) |
 | `e93c750` | Xcode 27 deployment targets + lossless DeviceActivity monitor extension |
 | `6d636eb` | Exhaustive authorization-status switch (warning-free probe) |
+| `fa1f4b3` | Phase 3D verification log |
+| (merge) | Merge `origin/main` `91a887b` (Phase 3C): SQLite v1→v2→v3 migration chain, capture-watermark sync loop |
+| (review fixes) | Post-review repairs: `catchError` returning `SyncResult` (runtime TypeError fix), transaction-guarded stale-write protection in `writePhoneMetrics`, bare-`return` compile fix in the capture loop, `ios/Podfile.lock` committed, analyzer info fixes, doc corrections |

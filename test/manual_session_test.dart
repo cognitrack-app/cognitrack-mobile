@@ -9,7 +9,6 @@ library;
 import 'package:cognitrack_mobile/core/database/sqlite_store.dart';
 import 'package:cognitrack_mobile/platform/ios/manual_session_logger.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:path/path.dart' as p;
 
