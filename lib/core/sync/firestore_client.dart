@@ -8,6 +8,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import '../cognitive_engine/models.dart';
 import '../account/account_session.dart';
+import '../metrics/derived_day.dart';
 
 /// Firestore document field keys may not contain `.`, `/`, `[`, or `]`.
 /// Device IDs are 64-char SHA-256 hex in production, but installation IDs
@@ -136,12 +137,18 @@ class FirestoreClient {
         txn.set(
           docRef,
           {
+            'userId': ownerUid,
+            'date': payload.date,
+            'updatedAt': FieldValue.serverTimestamp(),
             'phoneMetricsByDevice': {
               deviceKey: Map<String, dynamic>.from(legacy as Map),
             },
           },
           SetOptions(
             mergeFields: [
+              'userId',
+              'date',
+              'updatedAt',
               FieldPath(['phoneMetricsByDevice', deviceKey]),
             ],
           ),
@@ -156,6 +163,7 @@ class FirestoreClient {
       }
 
       final write = buildPhoneMetricsWrite(ownerUid, payload);
+      write['updatedAt'] = FieldValue.serverTimestamp();
       // The legacy mirror retains the newest valid snapshot of any phone;
       // its timestamp never prevents this device's own map entry updating.
       final mirror = legacyTime == null || !legacyTime.isAfter(incoming);
@@ -167,6 +175,7 @@ class FirestoreClient {
           mergeFields: [
             'userId',
             'date',
+            'updatedAt',
             FieldPath(['phoneMetricsByDevice', deviceKey]),
             if (mirror) 'phoneMetrics',
           ],
@@ -313,17 +322,26 @@ class FirestoreClient {
 
   // ── Session reads (for dashboard) ─────────────────────────────────────────
 
-  /// Stream the derived metrics for today (written by Cloud Function).
-  Stream<Map<String, dynamic>?> streamDerivedMetrics(String date) {
+  /// Listen only within the current authenticated account, including cache metadata.
+  Stream<DerivedSnapshot> streamDerivedDay(String date) {
     final uid = _uid;
-    if (uid == null) return Stream.value(null);
-
+    if (uid == null) return Stream.value(const DerivedSnapshot(null));
     return _firestore!
         .collection('users')
         .doc(uid)
         .collection('derived')
-        .doc(date)
-        .snapshots()
-        .map((snap) => _uid == uid && snap.exists ? snap.data() : null);
+        .orderBy(FieldPath.documentId)
+        .startAt([priorCalendarDate(date, 29)])
+        .endAt([date])
+        .snapshots(includeMetadataChanges: true)
+        .map(
+          (snap) => _uid == uid && snap.docs.isNotEmpty
+              ? DerivedSnapshot(
+                  snap.docs.last.data(),
+                  documentDate: snap.docs.last.id,
+                  fromCache: snap.metadata.isFromCache,
+                )
+              : DerivedSnapshot(null, fromCache: snap.metadata.isFromCache),
+        );
   }
 }

@@ -37,6 +37,7 @@ class _LiveAccountHostState extends State<LiveAccountHost> {
   late final AuthProvider _auth;
   late SQLiteStore _store;
   late SyncEngine _sync;
+  FirestoreClient? _readClient;
   AccountSession? _session;
   AndroidAccountCapture? _capture;
   int _generation = 0;
@@ -73,6 +74,7 @@ class _LiveAccountHostState extends State<LiveAccountHost> {
   void _createSession(String? uid) {
     if (uid == null) {
       _session = null;
+      _readClient = null;
       _capture = null;
       // A signed-out screen never opens an old user database or cloud client.
       _store = SQLiteStore.signedOut();
@@ -95,9 +97,11 @@ class _LiveAccountHostState extends State<LiveAccountHost> {
         ? AndroidAccountCapture(session: session, store: store)
         : null;
     _capture = capture;
+    final client = FirestoreClient(session: session, auth: widget.auth);
+    _readClient = client;
     final sync = SyncEngine(
       store: store,
-      client: FirestoreClient(session: session, auth: widget.auth),
+      client: client,
       resolveDeviceId: () async => session.deviceId,
       beforeSync: capture?.drain,
     );
@@ -151,6 +155,7 @@ class _LiveAccountHostState extends State<LiveAccountHost> {
         syncEngine: _sync,
         hasSeenOnboarding: widget.hasSeenOnboarding,
         authProvider: _auth,
+        derivedClient: _readClient,
         sessionMatchesAuth: () => session?.isCurrent ?? !_auth.isAuthenticated,
         onPermissionChanged: capture == null
             ? null

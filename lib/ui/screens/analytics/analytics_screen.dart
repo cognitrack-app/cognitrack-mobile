@@ -48,6 +48,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         child: CustomScrollView(
           slivers: [
             SliverToBoxAdapter(child: _buildHeader(p)),
+            if (p.live) SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.all(12), child: Text(p.sourceStatus,style:AppTextStyles.body))),
             SliverToBoxAdapter(child: _buildVelocitySection(p)),
             SliverToBoxAdapter(child: _buildHeatmap(p)),
             SliverToBoxAdapter(child: _buildBrainLoad(p)),
@@ -110,7 +111,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   fontSize: 18,
                 )),
             const SizedBox(height: 4),
-            Text('SENSOR-ID: NX-90  ·  LATENCY: 12MS',
+            Text(p.live ? 'Server-derived activity metrics' : 'DEMO DATA',
                 style: AppTextStyles.chipLabel
                     .copyWith(color: AppColors.textMuted)),
           ],
@@ -124,7 +125,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 20, AppSpacing.lg, 0),
       child: NtCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const NtLabel('NEURAL TELEMETRY'),
+          const NtLabel('OBSERVED SWITCHES'),
           const SizedBox(height: AppSpacing.xs),
           Row(children: [
             Text('Switch Velocity', style: AppTextStyles.sectionHead),
@@ -137,7 +138,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             const ShimmerCard(height: 180)
           else
             RepaintBoundary(
-              child: _VelocityChart(bars: p.todayHourlyBars),
+              child: p.todayHourlyBars.isEmpty ? Text('Hourly counts unavailable',style:AppTextStyles.body) : _VelocityChart(bars: p.todayHourlyBars, critical: p.criticalThreshold, baseline: p.baseline),
             ),
         ]),
       ),
@@ -183,6 +184,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           const SizedBox(height: AppSpacing.md),
           if (p.loading)
             const ShimmerCard(height: 100)
+          else if (!p.hasObservedMetrics) Text('Metrics unavailable', style: AppTextStyles.body)
           else ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -193,7 +195,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     Text('${p.wmStrain.toStringAsFixed(0)}%',
                         style: AppTextStyles.metricValue
                             .copyWith(color: AppColors.red, fontSize: 20)),
-                    if (p.todayHourlyBars.isNotEmpty) ...[
+                    if (!p.live && p.todayHourlyBars.isNotEmpty) ...[
                       const SizedBox(width: 12),
                       SizedBox(
                         width: 64,
@@ -221,7 +223,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               children: [
                 Text('Neural Noise', style: AppTextStyles.body),
                 Row(children: [
-                  Text('${p.neuralNoise.toStringAsFixed(1)}Hz',
+                  Text('${p.neuralNoise.toStringAsFixed(1)} (index)',
                       style: AppTextStyles.cardTitle
                           .copyWith(color: AppColors.red)),
                   const SizedBox(width: 4),
@@ -244,7 +246,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('Recovery Coefficient', style: AppTextStyles.sectionHead),
           const SizedBox(height: 4),
-          Text('Efficiency before vs after neural recess',
+          Text(p.live ? 'Model coefficients by time period' : 'Demo efficiency before vs after recess',
               style: AppTextStyles.body),
           const SizedBox(height: AppSpacing.sm),
           Row(
@@ -260,7 +262,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             const ShimmerCard(height: 160)
           else
             RepaintBoundary(
-              child: _RecoveryChart(periods: p.recoveryCoeff),
+              child: p.live ? Column(children: p.serverRecoveryCoefficients.entries.map((e) => Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Row(children:[Text(e.key,style:AppTextStyles.body),const Spacer(),Text(e.value == null ? '—' : '${e.value!.toStringAsFixed(0)}% (model)',style:AppTextStyles.body)]))).toList()) : _RecoveryChart(periods: p.recoveryCoeff),
             ),
         ]),
       ),
@@ -280,14 +282,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 // ── Switch Velocity Bar Chart ─────────────────────────────────────────────────
 
 class _VelocityChart extends StatelessWidget {
-  const _VelocityChart({required this.bars});
+  const _VelocityChart({required this.bars, required this.critical, required this.baseline});
 
   final List<double> bars;
+  final double critical, baseline;
 
   @override
   Widget build(BuildContext context) {
     final groups = bars.asMap().entries.map((e) {
-      final isBreached = e.value > 80;
+      final isBreached = e.value > critical;
       return BarChartGroupData(
         x: e.key,
         barRods: [
@@ -339,10 +342,10 @@ class _VelocityChart extends StatelessWidget {
             rightTitles:
                 const AxisTitles(sideTitles: SideTitles(showTitles: false)),
           ),
-          maxY: 100,
+          maxY: max(critical * 1.15, max(baseline, bars.fold<double>(0, max)) * 1.1),
           extraLinesData: ExtraLinesData(horizontalLines: [
             HorizontalLine(
-              y: 80,
+              y: critical,
               color: AppColors.red.withValues(alpha: 0.6),
               strokeWidth: 1,
               dashArray: [4, 4],
@@ -350,7 +353,7 @@ class _VelocityChart extends StatelessWidget {
                 show: true,
                 alignment: Alignment.topLeft,
                 padding: const EdgeInsets.only(left: 4, bottom: 2),
-                labelResolver: (_) => 'THR 80',
+                labelResolver: (_) => 'THR ${critical.toStringAsFixed(0)}',
                 style: AppTextStyles.chipLabel.copyWith(
                   color: AppColors.red,
                   fontSize: 8,
@@ -358,7 +361,7 @@ class _VelocityChart extends StatelessWidget {
               ),
             ),
             HorizontalLine(
-              y: 40,
+              y: baseline,
               color: AppColors.textMuted.withValues(alpha: 0.4),
               strokeWidth: 1,
               dashArray: [4, 4],
@@ -366,7 +369,7 @@ class _VelocityChart extends StatelessWidget {
                 show: true,
                 alignment: Alignment.topLeft,
                 padding: const EdgeInsets.only(left: 4, bottom: 2),
-                labelResolver: (_) => 'BASE 40',
+                labelResolver: (_) => 'BASE ${baseline.toStringAsFixed(0)}',
                 style: AppTextStyles.chipLabel.copyWith(fontSize: 8),
               ),
             ),
@@ -457,13 +460,14 @@ class _TemporalHeatmap extends StatelessWidget {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: showHours.map((h) {
-                      final v = h < dayData.length ? dayData[h] : 0.0;
+                      final v = h < dayData.length ? dayData[h] : null;
                       return Container(
                         width: 14,
                         height: 14,
                         margin: const EdgeInsets.symmetric(horizontal: 1),
                         decoration: BoxDecoration(
-                          color: _cellColor(v),
+                          color: v == null ? Colors.transparent : _cellColor(v),
+                          border: v == null ? Border.all(color: AppColors.textMuted.withValues(alpha: 0.3)) : null,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       );
@@ -476,8 +480,9 @@ class _TemporalHeatmap extends StatelessWidget {
         }),
         const SizedBox(height: AppSpacing.sm),
         // Legend
-        Row(children: [
-          _legendCell(AppColors.chartIdle, 'Idle'),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          _legendCell(Colors.transparent, 'Missing / unaligned'),
+          _legendCell(AppColors.chartIdle, 'Observed zero'),
           const SizedBox(width: 8),
           _legendCell(AppColors.chartStrain, 'Strain'),
           const SizedBox(width: 8),
@@ -491,12 +496,12 @@ class _TemporalHeatmap extends StatelessWidget {
     );
   }
 
-  Widget _legendCell(Color c, String label) => Row(children: [
+  Widget _legendCell(Color c, String label) => Row(mainAxisSize: MainAxisSize.min, children: [
         Container(
             width: 10,
             height: 10,
             decoration: BoxDecoration(
-                color: c, borderRadius: BorderRadius.circular(2))),
+                color: c, border: c == Colors.transparent ? Border.all(color: AppColors.textMuted) : null, borderRadius: BorderRadius.circular(2))),
         const SizedBox(width: 4),
         Text(label, style: AppTextStyles.chipLabel.copyWith(fontSize: 9)),
       ]);

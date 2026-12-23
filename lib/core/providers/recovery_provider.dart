@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../database/sqlite_store.dart';
 import '../cognitive_engine/models.dart';
+import '../metrics/derived_feed.dart';
+import '../metrics/derived_day.dart';
 
 class BreakQualityEntry {
   final String time;
@@ -35,10 +37,24 @@ class RecoveryProvider extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _feed?.removeListener(_onDerived);
     super.dispose();
   }
 
   final SQLiteStore _store;
+  final DerivedMetricsFeed? _feed;
+  bool get live => _feed != null;
+  DerivedDay? get _derived => _feed?.day;
+  bool get hasObservedMetrics =>
+      live ? _derived?.hasCoreMetrics == true : today != null;
+  bool get hasSummary => live ? _derived != null : today != null;
+  String get sourceStatus => live ? _feed!.statusLabel : 'Local demo data';
+  void _onDerived() {
+    if (_disposed) return;
+    loading = _feed!.loading;
+    error = _feed.failed ? 'Server summary unavailable' : null;
+    notifyListeners();
+  }
 
   DailyMetricsRow? today;
   List<DailyMetricsRow> last7Days = [];
@@ -46,11 +62,22 @@ class RecoveryProvider extends ChangeNotifier {
   bool loading = true;
   String? error;
 
-  RecoveryProvider({required SQLiteStore store}) : _store = store;
+  RecoveryProvider({required SQLiteStore store, DerivedMetricsFeed? feed})
+    : _store = store,
+      _feed = feed {
+    if (feed != null) {
+      feed.addListener(_onDerived);
+      _onDerived();
+    }
+  }
 
   // ── Load ─────────────────────────────────────────────────────────────────
 
   Future<void> load() async {
+    if (live) {
+      await _feed!.ensureCurrent();
+      return;
+    }
     // Only show shimmer on the very first load (no data yet).
     final firstLoad = today == null;
     if (firstLoad) {
@@ -91,6 +118,24 @@ class RecoveryProvider extends ChangeNotifier {
 
   // ── Radar pentagon values [0.0–1.0] ───────────────────────────────────────
 
+  Map<String, double?> get serverRadar {
+    final r = _derived?.section('recovery_radar') ?? {};
+    return {
+      'Focus index': hasObservedMetrics
+          ? finiteNumber(r['focus'], min: 0, max: 1)
+          : null,
+      'Recorded-break index': hasSummary
+          ? finiteNumber(r['recovery'], min: 0, max: 1)
+          : null,
+      'WM capacity index': hasObservedMetrics
+          ? finiteNumber(r['wm_strain'], min: 0, max: 1)
+          : null,
+      'Time-of-day index': _derived?.count('stress_peak_hour') != null
+          ? finiteNumber(r['circadian'], min: 0, max: 1)
+          : null,
+    };
+  }
+
   List<double> get radarValues {
     final load = today?.cognitiveLoadPct ?? 0;
     final wm = today?.wmCapacityRemaining ?? 100;
@@ -125,20 +170,35 @@ class RecoveryProvider extends ChangeNotifier {
 
   // ── Efficiency log — 7-day cogLoad values ──────────────────────────────
 
-  List<double> get efficiencyLog7Day =>
-      last7Days.map((d) => d.cognitiveLoadPct).toList();
+  List<double> get efficiencyLog7Day => live
+      ? (_feed?.historyLoads(7) ?? []).whereType<double>().toList()
+      : last7Days.map((d) => d.cognitiveLoadPct).toList();
 
-  List<String> get efficiencyLog7DayLabels => last7Days.map((d) {
-    try {
-      return DateFormat('MMM d').format(DateFormat('yyyy-MM-dd').parse(d.date));
-    } catch (_) {
-      return '';
+  List<String> get efficiencyLog7DayLabels {
+    if (live) {
+      final values = _feed?.historyLoads(7) ?? [];
+      final dates = _feed?.historyDates(7) ?? [];
+      return [
+        for (var i = 0; i < values.length; i++)
+          if (values[i] != null)
+            DateFormat('MMM d').format(DateTime.parse(dates[i])),
+      ];
     }
-  }).toList();
+    return last7Days.map((d) {
+      try {
+        return DateFormat(
+          'MMM d',
+        ).format(DateFormat('yyyy-MM-dd').parse(d.date));
+      } catch (_) {
+        return '';
+      }
+    }).toList();
+  }
 
   // ── Cognitive debt arc — hourly breakdown ──────────────────────────────
 
   List<double> get debtArcPoints {
+    if (live) return _derived?.debtArc ?? [];
     if (today == null) return List.filled(24, 0);
     try {
       return (jsonDecode(today!.hourlyLoad) as List)
@@ -167,6 +227,11 @@ class RecoveryProvider extends ChangeNotifier {
   }
 
   double get netDebtCleared {
+    if (live) {
+      return _derived?.flag('debt_yesterday_comparable') == true
+          ? -(_derived?.number('debt_arc_net_pts_delta') ?? 0)
+          : 0;
+    }
     if (last7Days.length < 2) return 0;
     final todayDebt = last7Days.last.cognitiveDebt;
     final yesterdayDebt = last7Days[last7Days.length - 2].cognitiveDebt;
@@ -180,6 +245,24 @@ class RecoveryProvider extends ChangeNotifier {
   // after each break window to compute recoveryDeltaPts and effectivePct.
 
   List<BreakQualityEntry> get breakQualityReport {
+    if (live) {
+      return (_derived?.breaks ?? [])
+          .take(5)
+          .map(
+            (b) => BreakQualityEntry(
+              time: DateFormat(
+                'HH:mm',
+              ).format(DateTime.parse(b['start_time'] as String).toLocal()),
+              breakType: (b['activity_type'] as String).replaceAll('_', ' '),
+              recoveryDeltaPts: (b['pts_recovered'] as num).toDouble(),
+              beforePct: (b['debt_before'] as num).toDouble(),
+              afterPct: (b['debt_after'] as num).toDouble(),
+              effectivePct: ((b['efficiency_pct'] as num).toDouble() / 100)
+                  .clamp(0.0, 1.0),
+            ),
+          )
+          .toList();
+    }
     if (todayBreaks.isEmpty) return [];
 
     final hourly = debtArcPoints;
@@ -230,12 +313,17 @@ class RecoveryProvider extends ChangeNotifier {
     return entries;
   }
 
-  int get breaksAccepted => breakQualityReport.length;
+  int get breaksAccepted => live
+      ? (_derived?.breaks ?? [])
+            .where((b) => (b['efficiency_pct'] as num) >= 40)
+            .length
+      : breakQualityReport.length;
 
   // Cross-device stats — derived from real today metrics rather than hardcoded.
   // crossDeviceEvents: total switch events (phone + desktop both write switches).
   // crossDevicePts: approximate cognitive load contribution from switches.
-  int get crossDeviceEvents => today?.totalSwitches ?? 0;
+  int get crossDeviceEvents =>
+      live ? _derived?.switches ?? 0 : today?.totalSwitches ?? 0;
   int get crossDevicePts => ((today?.cognitiveDebt ?? 0) * 0.4).round();
   String get crossDeviceLoadLabel {
     final load = today?.cognitiveLoadPct ?? 0;
@@ -245,15 +333,48 @@ class RecoveryProvider extends ChangeNotifier {
 
   // ── Tomorrow's readiness ───────────────────────────────────────────────
 
-  double get tomorrowReadiness =>
-      (100 - (today?.cognitiveLoadPct ?? 0)).clamp(0, 100).toDouble();
+  double get tomorrowReadiness => live
+      ? _derived?.number(
+              'readiness_projected_baseline_pct',
+              min: 0,
+              max: 100,
+            ) ??
+            0
+      : (100 - (today?.cognitiveLoadPct ?? 0)).clamp(0, 100).toDouble();
+  String get sleepTargetLabel => live
+      ? '${_derived?.number('readiness_projected_sleep_hours', min: 0)?.toStringAsFixed(1) ?? '—'}h target (not measured)'
+      : 'Not measured';
+  String get circadianLabel => live
+      ? (_derived?.count('stress_peak_hour') == null
+            ? 'Unavailable'
+            : '${_derived?.label('readiness_circadian_alignment') ?? 'Unavailable'} (model)')
+      : 'Not measured';
+  double get criticalThreshold => live
+      ? _derived?.number(
+              'cognitive_debt_critical_threshold',
+              min: 1,
+              max: 100,
+            ) ??
+            70
+      : 70;
 
-  bool get hasNewAlerts =>
-      (today?.cognitiveLoadPct ?? 0) > 60 || unclearedDebt > 30;
+  bool get hasNewAlerts => live
+      ? hasObservedMetrics &&
+            (_derived?.label('cognitive_debt_severity') == 'CRITICAL' ||
+                unclearedDebt > 30)
+      : (today?.cognitiveLoadPct ?? 0) > 60 || unclearedDebt > 30;
 
-  double get unclearedDebt => today?.cognitiveDebt ?? 0;
+  double get unclearedDebt => live
+      ? _derived?.number('readiness_uncleared_debt_pts', min: 0) ?? 0
+      : today?.cognitiveDebt ?? 0;
 
   String get readinessConclusion {
+    if (live) {
+      return hasObservedMetrics
+          ? _derived?.label('readiness_recommendation_text') ??
+                'Model unavailable'
+          : sourceStatus;
+    }
     final debt = today?.cognitiveDebt ?? 0;
     final load = today?.cognitiveLoadPct ?? 0;
 

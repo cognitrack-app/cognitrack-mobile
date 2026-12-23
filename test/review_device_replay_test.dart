@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:cloud_firestore/cloud_firestore.dart' show FieldPath;
+import 'package:cloud_firestore/cloud_firestore.dart'
+    show FieldPath, FieldValue;
 import 'package:cognitrack_mobile/core/account/account_session.dart';
 import 'package:cognitrack_mobile/core/database/sqlite_store.dart';
 import 'package:cognitrack_mobile/core/sync/firestore_client.dart';
@@ -77,11 +78,13 @@ void main() {
         reason: 'A was never stored, so acknowledging it loses its data',
       );
       expect(firestore.writtenData!.containsKey('phoneMetrics'), isFalse);
+      expect(firestore.writtenData!['updatedAt'], isA<FieldValue>());
       expect(
         firestore.writtenOptions?.mergeFields,
         unorderedEquals([
           FieldPath(const ['userId']),
           FieldPath(const ['date']),
+          FieldPath(const ['updatedAt']),
           FieldPath(const ['phoneMetricsByDevice', 'device-A']),
         ]),
       );

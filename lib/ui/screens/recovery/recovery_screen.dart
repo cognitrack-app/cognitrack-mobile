@@ -48,6 +48,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
         child: CustomScrollView(
           slivers: [
             SliverToBoxAdapter(child: _buildHeader(p)),
+            if (p.live) SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.all(12), child: Text(p.sourceStatus,style:AppTextStyles.body))),
             const SliverToBoxAdapter(child: SizedBox(height: 20)),
             SliverToBoxAdapter(child: _buildRadar(p)),
             const SliverToBoxAdapter(child: SizedBox(height: 16)),
@@ -129,6 +130,14 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             const SizedBox(height: AppSpacing.md),
             if (p.loading)
               const ShimmerCard(height: 260)
+            else if (p.live)
+              Column(children: [
+                ...p.serverRadar.entries.map((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: [Text(e.key,style:AppTextStyles.body),const Spacer(),
+                    Text(e.value == null ? '—' : '${(e.value! * 100).round()}% (model)', style:AppTextStyles.body)]))),
+                Text('Sleep and dopamine are not measured.',style:AppTextStyles.body),
+              ])
             else
               // LayoutBuilder gives us the real rendered width so the painter
               // can derive radius from min(w,h) instead of assuming a square.
@@ -166,14 +175,13 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             ]),
             const SizedBox(height: AppSpacing.sm),
             Text(
-              'Core prefrontal cortex strain is currently high. '
-              'Dopamine baseline reset suggested in:',
+              p.live ? 'A physiological reset time cannot be inferred from device activity.' : 'Demo reset estimate:',
               style: AppTextStyles.body,
             ),
             const SizedBox(height: AppSpacing.md),
             if (p.loading)
               const ShimmerCard(height: 60)
-            else
+            else if (!p.live)
               _CountdownTimer(duration: p.timeToReset),
             const SizedBox(height: AppSpacing.sm),
             Row(children: [
@@ -183,10 +191,10 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
                   decoration: const BoxDecoration(
                       shape: BoxShape.circle, color: AppColors.good)),
               const SizedBox(width: 4),
-              Text('Live Synced', style: AppTextStyles.deltaLabel),
+              Text(p.sourceStatus, style: AppTextStyles.deltaLabel),
               const Spacer(),
               Text(
-                'Critical Threshold ${(p.today?.cognitiveLoadPct ?? 0).toStringAsFixed(0)}%',
+                'Load threshold ${p.criticalThreshold.toStringAsFixed(0)}%',
                 style: AppTextStyles.deltaLabel,
               ),
             ]),
@@ -266,7 +274,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             // Guard: if no data yet, show a clean empty state instead of
             // rendering vertical lines at hours that exceed maxX and crashing
             // fl_chart's assertion (x value outside minX/maxX bounds).
-            else if (p.debtArcPoints.every((v) => v == 0))
+            else if (p.debtArcPoints.isEmpty)
               SizedBox(
                 height: 140,
                 child: Center(
@@ -286,7 +294,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             // or when the delta is zero (no change / first day of data).
             if (p.netDebtCleared.abs() >= 1)
               Text(
-                'Net debt cleared today: −${p.netDebtCleared.abs().toStringAsFixed(0)}pts',
+                'Change vs yesterday: ${(-p.netDebtCleared).toStringAsFixed(0)} pts',
                 style: AppTextStyles.body.copyWith(color: AppColors.good),
               ),
           ]),
@@ -310,7 +318,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
               SizedBox(
                 height: 60,
                 child: Center(
-                  child: Text('No breaks detected today',
+                  child: Text(p.live ? 'No recorded break evidence today' : 'No breaks detected today',
                       style: AppTextStyles.body),
                 ),
               )
@@ -408,7 +416,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
                   Text('Projected Baseline', style: AppTextStyles.body),
                   const SizedBox(height: AppSpacing.xs),
                   Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(p.tomorrowReadiness.toStringAsFixed(0),
+                    Text(p.hasObservedMetrics ? p.tomorrowReadiness.toStringAsFixed(0) : '—',
                         style: AppTextStyles.sectionHeadBold.copyWith(
                             fontSize: 60, color: AppColors.textPrimary)),
                     Text('%',
@@ -434,13 +442,13 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             ),
             const SizedBox(height: AppSpacing.sm),
             _readinessRow(Icons.check_circle_outline, AppColors.good,
-                'Sleep quality projected', '7h 10m (EST.)'),
+                'Sleep target', p.sleepTargetLabel),
             const SizedBox(height: 6),
             _readinessRow(
                 Icons.error_outline,
                 AppColors.red,
                 'Uncleared debt tonight',
-                '${p.unclearedDebt.toStringAsFixed(0)}pts'),
+                p.hasObservedMetrics ? '${p.unclearedDebt.toStringAsFixed(0)}pts' : '—'),
             const SizedBox(height: 6),
             // Cross-device load row
             Padding(
@@ -449,9 +457,9 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
                 const Icon(Icons.device_hub,
                     size: 16, color: Color(0xFFF97316)),
                 const SizedBox(width: AppSpacing.sm),
-                Text('Cross-device load', style: AppTextStyles.body),
+                Text('Observed switches', style: AppTextStyles.body),
                 const Spacer(),
-                Text('${p.crossDeviceEvents} events  +${p.crossDevicePts} pts',
+                Text(p.hasObservedMetrics ? '${p.crossDeviceEvents} events' : '—',
                     style: AppTextStyles.body.copyWith(
                       color: const Color(0xFFF97316),
                       fontWeight: FontWeight.w700,
@@ -461,7 +469,7 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             ),
             const SizedBox(height: 6),
             _readinessRow(Icons.check_circle_outline, AppColors.good,
-                'Circadian alignment', 'Good (EST.)'),
+                'Time-of-day model', p.circadianLabel),
             const SizedBox(height: AppSpacing.sm),
             Container(
               padding: const EdgeInsets.all(AppSpacing.sm),
