@@ -18,6 +18,6 @@ javac -cp "$cp" -d "$dest" test/native/CaptureBoundarySmoke.java
 java -cp "$cp" CaptureBoundarySmoke
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -no-stdlib -no-reflect -cp "$cp" -d "$dest" test/native/*.kt
-for suite in UsageTimelineSmokeKt UsageBatchSmokeKt; do
+for suite in UsageTimelineSmokeKt UsageBatchSmokeKt ClockProvenanceSmokeKt; do
   java -cp "$cp" "com.cognitrack.cognitrack_mobile.$suite"
 done

@@ -70,6 +70,10 @@ enum ScreenTimeAuthorization {
             "authorizationStatus": authStatus,
             "deviceActivityAuthorized": deviceActivityAuthorized,
             "sharingEnabled": sharingEnabled,
+            // Phase 5B.2D: aggregate Screen Time / DeviceActivity callbacks do
+            // not establish continuous monotonic interval evidence.
+            "intervalTimelineAvailable": false,
+            "intervalTimelineReason": "aggregate-only-or-unentitled",
         ]
     }
 

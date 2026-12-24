@@ -54,11 +54,16 @@ class IOScreenTimeInfo {
   /// Whether Screen Time sharing is enabled for this device.
   final bool sharingEnabled;
 
+  /// Phase 5B.2 does not support verified continuous interval ingestion.
+  bool get intervalTimelineAvailable => false;
+  final String intervalTimelineReason;
+
   const IOScreenTimeInfo({
     this.authorization = IOSAuthorizationState.unknown,
     this.exportSupported = false,
     this.deviceActivityAuthorized = false,
     this.sharingEnabled = false,
+    this.intervalTimelineReason = 'aggregate-only-or-unentitled',
   });
 
   /// True only when Apple actually authorized Screen Time access.
@@ -73,8 +78,9 @@ class IOScreenTimeInfo {
 }
 
 class ScreenTimeAuthorizationBridge {
-  static const MethodChannel _channel =
-      MethodChannel('com.cognitrack/screen_time');
+  static const MethodChannel _channel = MethodChannel(
+    'com.cognitrack/screen_time',
+  );
 
   /// Reads the current authorization state. Never throws: a missing probe
   /// (Android, simulator without the channel, old build) maps to
@@ -97,8 +103,9 @@ class ScreenTimeAuthorizationBridge {
   /// refreshed state. Falls back to [check] when the probe cannot run.
   static Future<IOScreenTimeInfo> requestAuthorization() async {
     try {
-      final map =
-          await _channel.invokeMapMethod<Object?, Object?>('requestAuthorization');
+      final map = await _channel.invokeMapMethod<Object?, Object?>(
+        'requestAuthorization',
+      );
       if (map == null) return IOScreenTimeInfo.unsupported;
       return infoFromMap(map);
     } on MissingPluginException {
@@ -124,6 +131,11 @@ class ScreenTimeAuthorizationBridge {
       exportSupported: map['exportSupported'] == true,
       deviceActivityAuthorized: map['deviceActivityAuthorized'] == true,
       sharingEnabled: map['sharingEnabled'] == true,
+      intervalTimelineReason:
+          map['intervalTimelineAvailable'] == false &&
+              map['intervalTimelineReason'] == 'aggregate-only-or-unentitled'
+          ? 'aggregate-only-or-unentitled'
+          : 'ios-interval-ingestion-unverified',
     );
   }
 }

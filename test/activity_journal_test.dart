@@ -237,4 +237,27 @@ void main() {
       await db.close();
     }
   });
+
+  test('v2 independent brackets survive restart and replay', () async {
+    final a = open();
+    await a.activityTimeline.commit(snapshot());
+    final next = {
+      ...snapshot(revision: 2),
+      'version': 2,
+      'clockUncertaintyMs': 10,
+      'spans': [
+        {'startMs': day - 20, 'endMs': day, 'state': 'active'},
+        {'startMs': day + 10, 'endMs': day + 110, 'state': 'active'},
+        {'startMs': day + 110, 'endMs': day + 210, 'state': 'active'},
+      ],
+    };
+    expect(await a.activityTimeline.commit(next), next);
+    await a.close();
+    final j = open().activityTimeline;
+    expect(await j.get(day), next);
+    expect(await j.acknowledge(day, 2), isTrue);
+    expect(await j.commit(next), next);
+    expect(await j.pending(), isEmpty);
+    await expectLater(j.commit({...next, 'version': 1}), throwsFormatException);
+  });
 }
