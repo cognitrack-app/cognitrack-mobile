@@ -90,12 +90,14 @@ class _Span extends _Window {
 }
 
 class _Snapshot {
+  final int version;
   final _Device device;
   final _Window window;
   final int revision;
   final int? uncertainty;
   final List<_Span> spans;
   const _Snapshot(
+    this.version,
     this.device,
     this.window,
     this.revision,
@@ -103,7 +105,7 @@ class _Snapshot {
     this.spans,
   );
   Map<String, dynamic> toJson() => {
-    'version': 1,
+    'version': version,
     'deviceId': device.id,
     'deviceType': device.type.name,
     'window': window.toJson(),
@@ -136,7 +138,9 @@ _Snapshot _parseSnapshot(Object? value) {
   final revision = _readInteger(x['revision'], 1, _maxSafeInteger);
   final uncertainty = _readInteger(x['clockUncertaintyMs'], 0, _maxWindowMs);
   final raw = x['spans'];
-  if (x['version'] != 1 ||
+  final version = _readInteger(x['version'], 1, 2);
+  if (version == null ||
+      (version == 2 && uncertainty == null) ||
       revision == null ||
       (x['clockUncertaintyMs'] != null && uncertainty == null) ||
       raw is! List ||
@@ -145,19 +149,37 @@ _Snapshot _parseSnapshot(Object? value) {
   }
   final sorted = raw.map((v) {
     final s = _object(v, ['startMs', 'endMs', 'state']);
-    final start = _readInteger(s['startMs'], window.startMs, window.endMs);
-    final end = _readInteger(s['endMs'], window.startMs, window.endMs);
+    final start = _readInteger(s['startMs'], 0, _maxEpochMs);
+    final end = _readInteger(s['endMs'], 0, _maxEpochMs);
     final state = s['state'];
     if (start == null ||
         end == null ||
         end <= start ||
-        (state != 'active' && state != 'inactive')) {
+        (state != 'active' && state != 'inactive') ||
+        (version == 1 && (start < window.startMs || end > window.endMs)) ||
+        (version == 2 &&
+            (end - start > _maxWindowMs ||
+                end + uncertainty! <= window.startMs ||
+                start - uncertainty >= window.endMs))) {
       return _invalid('span');
     }
     return _Span(start, end, _State.values.byName(state as String));
   }).toList()..sort(_order);
   final spans = <_Span>[];
+  var activeEnd = -1, inactiveEnd = -1;
   for (final s in sorted) {
+    if (version == 2) {
+      if (s.state == _State.active) {
+        if (s.startMs < inactiveEnd) return _invalid('contradictory spans');
+        activeEnd = math.max(activeEnd, s.endMs);
+      } else {
+        if (s.startMs < activeEnd) return _invalid('contradictory spans');
+        inactiveEnd = math.max(inactiveEnd, s.endMs);
+      }
+      final last = spans.isEmpty ? null : spans.last;
+      if (last == null || !last.same(s) || last.state != s.state) spans.add(s);
+      continue;
+    }
     final last = spans.isEmpty ? null : spans.last;
     if (last != null && s.startMs < last.endMs && s.state != last.state) {
       return _invalid('contradictory spans');
@@ -172,11 +194,13 @@ _Snapshot _parseSnapshot(Object? value) {
       spans.add(s);
     }
   }
-  return _Snapshot(device, window, revision, uncertainty, spans);
+  return _Snapshot(version, device, window, revision, uncertainty, spans);
 }
 
 bool _sameSnapshot(_Snapshot a, _Snapshot b) {
-  if (a.uncertainty != b.uncertainty || a.spans.length != b.spans.length) {
+  if (a.version != b.version ||
+      a.uncertainty != b.uncertainty ||
+      a.spans.length != b.spans.length) {
     return false;
   }
   for (var i = 0; i < a.spans.length; i++) {
@@ -308,6 +332,10 @@ bool _coversInactive(_Snapshot source, int from, int to) {
 }
 
 Map<String, int> _handoffs(List<_Snapshot> sources, int maxGap) {
+  // Independent v2 brackets do not prove a shared transition boundary.
+  if (sources.any((s) => s.version == 2)) {
+    return {'handoffCandidates': 0, 'phoneDesktopHandoffCandidates': 0};
+  }
   final transitions = sources.expand(_observedTransitions).toList()
     ..sort((a, b) {
       final time = a.at.compareTo(b.at);
@@ -405,7 +433,7 @@ Map<String, dynamic> aggregateActivityTimeline(
         'certainObservedMs': null,
       };
     }
-    final observed = _duration(s.spans);
+    final observed = _duration(_bound(s.spans, window, 0, false));
     if (s.spans.isEmpty) {
       return {
         'deviceId': d.id,

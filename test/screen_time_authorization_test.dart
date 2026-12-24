@@ -30,12 +30,29 @@ void main() {
         'deviceActivityAuthorized': true,
         'sharingEnabled': false,
       });
-      expect(
-        info.authorization,
-        IOSAuthorizationState.approvedWithDataAccess,
-      );
+      expect(info.authorization, IOSAuthorizationState.approvedWithDataAccess);
       expect(info.captureAvailable, isTrue);
       expect(info.exportSupported, isTrue);
+    });
+
+    test('native interval status is fail-closed and reason is bounded', () {
+      final real = ScreenTimeAuthorizationBridge.infoFromMap({
+        'authorizationStatus': 'approvedWithDataAccess',
+        'intervalTimelineAvailable': false,
+        'intervalTimelineReason': 'aggregate-only-or-unentitled',
+      });
+      expect(real.intervalTimelineAvailable, isFalse);
+      expect(real.intervalTimelineReason, 'aggregate-only-or-unentitled');
+      final forged = ScreenTimeAuthorizationBridge.infoFromMap({
+        'authorizationStatus': 'approvedWithDataAccess',
+        'intervalTimelineAvailable': true,
+        'intervalTimelineReason': 'com.example.private-app',
+      });
+      expect(forged.intervalTimelineAvailable, isFalse);
+      expect(
+        forged.intervalTimelineReason,
+        'ios-interval-ingestion-unverified',
+      );
     });
 
     test('approved → captureAvailable', () {
@@ -69,14 +86,14 @@ void main() {
     test('getStatus map is decoded from the native probe', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-        expect(call.method, 'getStatus');
-        return <String, Object?>{
-          'authorizationStatus': 'approved',
-          'exportSupported': true,
-          'deviceActivityAuthorized': true,
-          'sharingEnabled': true,
-        };
-      });
+            expect(call.method, 'getStatus');
+            return <String, Object?>{
+              'authorizationStatus': 'approved',
+              'exportSupported': true,
+              'deviceActivityAuthorized': true,
+              'sharingEnabled': true,
+            };
+          });
 
       final info = await ScreenTimeAuthorizationBridge.check();
       expect(info.captureAvailable, isTrue);
@@ -84,23 +101,25 @@ void main() {
       expect(info.sharingEnabled, isTrue);
     });
 
-    test('missing native probe degrades to unsupported, never granted',
-        () async {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (call) async {
-        throw MissingPluginException();
-      });
+    test(
+      'missing native probe degrades to unsupported, never granted',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              throw MissingPluginException();
+            });
 
-      final info = await ScreenTimeAuthorizationBridge.check();
-      expect(info.authorization, IOSAuthorizationState.unsupported);
-      expect(info.captureAvailable, isFalse);
-    });
+        final info = await ScreenTimeAuthorizationBridge.check();
+        expect(info.authorization, IOSAuthorizationState.unsupported);
+        expect(info.captureAvailable, isFalse);
+      },
+    );
 
     test('PlatformException degrades to unknown, never granted', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-        throw PlatformException(code: 'boom');
-      });
+            throw PlatformException(code: 'boom');
+          });
 
       final info = await ScreenTimeAuthorizationBridge.check();
       expect(info.authorization, IOSAuthorizationState.unknown);
@@ -131,28 +150,34 @@ void main() {
       expect(provider.hasPermission, isTrue);
     });
 
-    test('probe says denied → hasPermission false (no fabricated grant)',
-        () async {
-      final provider = PermissionsProvider(
-        iosProbe: () async => const IOScreenTimeInfo(
-          authorization: IOSAuthorizationState.denied,
-        ),
-      );
-      await provider.applyIosProbe();
-      expect(provider.hasPermission, isFalse);
-      expect(provider.isChecked, isTrue);
-    });
+    test(
+      'probe says denied → hasPermission false (no fabricated grant)',
+      () async {
+        final provider = PermissionsProvider(
+          iosProbe: () async => const IOScreenTimeInfo(
+            authorization: IOSAuthorizationState.denied,
+          ),
+        );
+        await provider.applyIosProbe();
+        expect(provider.hasPermission, isFalse);
+        expect(provider.isChecked, isTrue);
+      },
+    );
 
-    test('probe unsupported → hasPermission false, app still checkable',
-        () async {
-      final provider = PermissionsProvider(
-        iosProbe: () async => IOScreenTimeInfo.unsupported,
-      );
-      await provider.applyIosProbe();
-      expect(provider.hasPermission, isFalse);
-      expect(provider.iosScreenTimeInfo?.authorization,
-          IOSAuthorizationState.unsupported);
-    });
+    test(
+      'probe unsupported → hasPermission false, app still checkable',
+      () async {
+        final provider = PermissionsProvider(
+          iosProbe: () async => IOScreenTimeInfo.unsupported,
+        );
+        await provider.applyIosProbe();
+        expect(provider.hasPermission, isFalse);
+        expect(
+          provider.iosScreenTimeInfo?.authorization,
+          IOSAuthorizationState.unsupported,
+        );
+      },
+    );
 
     test('demo mode short-circuits without invoking the probe', () async {
       var probeCalls = 0;
