@@ -217,7 +217,7 @@ void main() {
             {
               'source': 'android',
               'kind': 'foreground-active',
-              'evidenceQuality': 'monotonic-mapped',
+              'evidenceQuality': 'monotonic-bracketed',
               'clockId': 'boot-A',
               'monoStartMs': 12000,
               'monoEndMs': 42000,
@@ -390,7 +390,7 @@ void main() {
               for (final (s, e) in b)
                 mk(s + 200, e + 200, {
                   'source': 'android',
-                  'evidenceQuality': 'monotonic-mapped',
+                  'evidenceQuality': 'monotonic-bracketed',
                   'clockId': 'phone-clock',
                 }),
             ],

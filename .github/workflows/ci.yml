@@ -24,3 +24,27 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
+
+  android-source:
+    name: Android capture source smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+      - name: Compile and run native capture regressions
+        shell: bash
+        run: |
+          export GRADLE_LIB="$(dirname "$(dirname "$(readlink -f "$(command -v gradle)")")")/lib"
+          export JSON_JAR="$RUNNER_TEMP/json-20180813.jar"
+          curl --fail --silent --show-error --location \
+            https://repo.maven.apache.org/maven2/org/json/json/20180813/json-20180813.jar \
+            --output "$JSON_JAR"
+          echo "518080049ba83181914419d11a25d9bc9833a2d729b6a6e7469fa52851356da8  $JSON_JAR" | sha256sum --check
+          bash test/native/run_android_capture.sh --source

@@ -10,7 +10,7 @@
 
     <!-- FOREGROUND_SERVICE: required for Android 8+ background tracking -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- POST_NOTIFICATIONS: for persistent tracking notification (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -19,8 +19,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- RECEIVE_BOOT_COMPLETED: restart ForegroundService after device reboot -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- REQUEST_IGNORE_BATTERY_OPTIMIZATIONS removed — Google Play restricts this.
          ForegroundService uses startForeground() to stay alive; battery exemptions
          require Play Console justification. Add back only if justified. -->
@@ -54,9 +52,10 @@
         <service
             android:name=".ForegroundService"
             android:exported="false"
-            android:foregroundServiceType="dataSync">
-            <!-- FOREGROUND_SERVICE_TYPE_DATA_SYNC: used for periodic sync when app
-                 is backgrounded. Requires Play Console justification for targetSdk 34+. -->
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled ongoing device activity and focus measurement; requires usage access and an ongoing notification. Network sync is deferred separately." />
         </service>
 
         <!-- ── Meta-data for Flutter engine ─────────────────────────── -->
@@ -64,16 +63,7 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
-        <!-- BootReceiver is exported only for BOOT_COMPLETED — guarded by
-             android:permission so no third-party app can trigger it directly. -->
-        <receiver
-            android:name=".BootReceiver"
-            android:exported="true"
-            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
+        <!-- No boot-time capture: authenticated grants are process-local. -->
     </application>
 
     <!-- Required to query usage stats — system-granted on usage access grant -->

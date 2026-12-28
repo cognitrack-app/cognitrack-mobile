@@ -8,13 +8,16 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import kotlin.math.abs
 import androidx.core.app.NotificationCompat
@@ -36,8 +39,29 @@ class ForegroundService : Service() {
         const  val ACTION_START             = "com.cognitrack.START_TRACKING"
         const  val ACTION_STOP              = "com.cognitrack.STOP_TRACKING"
 
+        @Volatile private var activeService: ForegroundService? = null
+
+        private fun captureEnabled(context: Context) =
+            context.getSharedPreferences("cognitrack_service_config", Context.MODE_PRIVATE)
+                .getBoolean("fgs_capture_enabled", true)
+
+        /** Read-only runtime health, never inferred from permission/config alone. */
+        fun platformCapabilities(context: Context, token: String?): Map<String, Any> {
+            val service = activeService
+            val health = service?.health
+            val grant = token?.let { CaptureBoundary.current(it) }
+            val permitted = context.hasUsagePermission()
+            val enabled = captureEnabled(context)
+            val running = !BuildConfig.IS_DEMO && permitted && enabled && grant != null &&
+                !grant.suspended && service != null && health != null && health.grant === grant && service.polling?.isActive == true &&
+                SystemClock.elapsedRealtime() - health.atElapsedMs in 0..service.healthTtlMs
+            return androidCapabilityReport(BuildConfig.IS_DEMO, permitted, enabled,
+                running, running && health?.preview == true)
+        }
+
         fun start(context: Context) {
-            if (BuildConfig.IS_DEMO || CaptureBoundary.current() == null) return
+            check(!BuildConfig.IS_DEMO && CaptureBoundary.current() != null)
+            check(captureEnabled(context)) { "Foreground capture disabled; no deferred history collector" }
             val intent = Intent(context, ForegroundService::class.java).apply {
                 action = ACTION_START
             }
@@ -60,22 +84,61 @@ class ForegroundService : Service() {
         // of which code path reaches it first.
     }
 
-    private var polling: Job? = null
-    private var pollingGrant: CaptureBoundary.Grant? = null
+    @Volatile private var polling: Job? = null
+    @Volatile private var pollingGrant: CaptureBoundary.Grant? = null
+    private data class Health(val grant: CaptureBoundary.Grant, val atElapsedMs: Long, val preview: Boolean)
+    @Volatile private var health: Health? = null
+    private val healthTtlMs get() = pollIntervalMs.coerceIn(5_000L, 60_000L) * 2 + 5_000
+    // Received clock-change callbacks invalidate preview; absence is not proof of continuity.
+    private val timeGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val timeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            timeGeneration.incrementAndGet()
+        }
+    }
+    private var timeReceiverRegistered = false
+
+    private fun registerTimeReceiver() {
+        if (timeReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(timeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(timeReceiver, filter)
+        }
+        timeReceiverRegistered = true
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val grant = CaptureBoundary.current()
-        if (BuildConfig.IS_DEMO || grant == null || intent?.action == ACTION_STOP) {
+        if (BuildConfig.IS_DEMO || grant == null || grant.suspended || !captureEnabled(this) || !hasUsagePermission() || intent?.action == ACTION_STOP) {
+            health = null
+            polling?.cancel()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, buildNotification())
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification())
+            }
+        } catch (e: Exception) {
+            if (CaptureBoundary.isCurrent(grant)) grant.suspended = true
+            health = null
+            polling?.cancel()
+            stopSelf()
+            Log.w("CogniTrack", "Foreground start failed: ${e.javaClass.simpleName}")
+            return START_NOT_STICKY
         }
+        activeService = this
         if (pollingGrant !== grant || polling?.isActive != true) {
+            health = null
             polling?.cancel()
             pollingGrant = grant
             startPollingLoop(grant)
@@ -86,16 +149,22 @@ class ForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    // Android 15+ limits background dataSync service time. Keep the existing
-    // grant readable, but collect no further activity until foreground resume.
+    // A platform timeout retires runtime health and suspends the grant.
     override fun onTimeout(startId: Int, fgsType: Int) {
-        pollingGrant?.suspended = true
+        health = null
+        pollingGrant?.takeIf { CaptureBoundary.isCurrent(it) }?.suspended = true
         polling?.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        health = null
+        if (activeService === this) activeService = null
+        if (timeReceiverRegistered) {
+            unregisterReceiver(timeReceiver)
+            timeReceiverRegistered = false
+        }
         polling?.cancel()
         serviceScope.cancel()
         super.onDestroy()
@@ -112,8 +181,27 @@ class ForegroundService : Service() {
     private fun startPollingLoop(grant: CaptureBoundary.Grant) {
         val timeline = UsageTimeline(grant.nextQueryMs, packageName)
         var previousOffset = System.currentTimeMillis() - SystemClock.elapsedRealtime()
-        polling = serviceScope.launch {
+        val previewEnabled = applicationContext.getSharedPreferences("cognitrack_service_config", Context.MODE_PRIVATE)
+            .getBoolean("fgs_provenance_preview_enabled", false)
+        // Optional diagnostic computation only. Failure must not stop legacy capture.
+        val preview = if (previewEnabled) {
+            try { registerTimeReceiver(); AndroidDualSourceCaptureEngine(packageName) }
+            catch (_: Exception) { null }
+        } else null
+        polling = serviceScope.launch(start = CoroutineStart.LAZY) {
+            val job = currentCoroutineContext()[Job]
+            var previewGeneration = timeGeneration.get()
             while (isActive && CaptureBoundary.isCurrent(grant) && !grant.suspended) {
+                if (!captureEnabled(applicationContext)) {
+                    health = null
+                    withContext(Dispatchers.Main) {
+                        if (CaptureBoundary.isCurrent(grant)) {
+                            grant.suspended = true
+                            stopSelf()
+                        }
+                    }
+                    break
+                }
                 if (!hasUsagePermission()) {
                     withContext(Dispatchers.Main) {
                         if (CaptureBoundary.isCurrent(grant)) {
@@ -127,6 +215,7 @@ class ForegroundService : Service() {
                 val offset = now - SystemClock.elapsedRealtime()
                 // Give Android a short window to publish recent transitions.
                 val end = now - 2_000L
+                var legacyHealthy = false
                 try {
                     if (abs(offset - previousOffset) > 2_000L || end < timeline.cursor - 2_000L) {
                         timeline.skipTo(now)
@@ -139,8 +228,10 @@ class ForegroundService : Service() {
                             val usable = getSystemService(PowerManager::class.java).isInteractive &&
                                 !getSystemService(KeyguardManager::class.java).isKeyguardLocked
                             val rows = timeline.advance(end, edges, usable)
-                            if (CaptureBoundary.isCurrent(grant) && !grant.suspended) {
+                            ensureActive()
+                            if (CaptureBoundary.isCurrent(grant) && !grant.suspended && polling === job) {
                                 OwnedUsageBuffer.append(applicationContext, grant, rows)
+                                legacyHealthy = true
                             }
                         }
                     }
@@ -152,13 +243,76 @@ class ForegroundService : Service() {
                     Log.w("CogniTrack", "Usage poll skipped: ${e.javaClass.simpleName}")
                 }
                 previousOffset = offset
+                ensureActive()
+                if (!CaptureBoundary.isCurrent(grant) || grant.suspended || polling !== job) break
                 grant.nextQueryMs = timeline.cursor
+                var previewHealthy = false
+                if (preview != null && CaptureBoundary.isCurrent(grant) && !grant.suspended) {
+                    try {
+                        val generation = timeGeneration.get()
+                        if (generation != previewGeneration) {
+                            preview.invalidate(grant.token, AndroidEraInvalidation.WALL_CLOCK_CHANGED)
+                        }
+                        previewGeneration = generation
+                        previewHealthy = pollPreview(preview, grant, generation)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        preview.invalidate(grant.token, AndroidEraInvalidation.SERVICE_INTERRUPTED)
+                    }
+                }
+                ensureActive()
+                if (CaptureBoundary.isCurrent(grant) && !grant.suspended && pollingGrant === grant && polling === job) {
+                    health = if (legacyHealthy) Health(grant, SystemClock.elapsedRealtime(), previewHealthy) else null
+                }
                 delay(pollIntervalMs.coerceIn(5_000L, 60_000L))
             }
         }
+        polling?.start()
     }
 
-    private fun queryUsageEventsNative(start: Long, end: Long): List<UsageEdge>? {
+    private fun clockSample(): ClockSample {
+        val before = SystemClock.elapsedRealtimeNanos()
+        val wall = System.currentTimeMillis()
+        return ClockSample(wall, before, SystemClock.elapsedRealtimeNanos())
+    }
+
+    private fun bootCount(): Int? =
+        Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1).takeIf { it >= 0 }
+
+    private fun pollPreview(engine: AndroidDualSourceCaptureEngine, grant: CaptureBoundary.Grant, generation: Long): Boolean {
+        val start = clockSample()
+        val boot = bootCount()
+        val queryStart = engine.queryStartWallMs
+        if (queryStart == null) {
+            engine.beginEra(java.util.UUID.randomUUID().toString(), grant.token, start, boot)
+            return false
+        }
+        val queryEnd = start.wallMs - 2_000L
+        if (queryEnd <= queryStart) return false
+        if (queryEnd - queryStart > 300_000L) {
+            engine.invalidate(grant.token, AndroidEraInvalidation.SESSION_ENDED)
+            return false
+        }
+        val edges = queryUsageEventsNative(queryStart, queryEnd, maxEdges = 4096)
+        val stateBefore = SystemClock.elapsedRealtimeNanos()
+        val stateWall = System.currentTimeMillis()
+        val interactive = getSystemService(PowerManager::class.java).isInteractive
+        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val end = ClockSample(stateWall, stateBefore, SystemClock.elapsedRealtimeNanos())
+        if (!CaptureBoundary.isCurrent(grant) || grant.suspended || generation != timeGeneration.get() || boot != bootCount()) {
+            engine.invalidate(grant.token, AndroidEraInvalidation.SERVICE_INTERRUPTED)
+            return false
+        }
+        val revision = engine.poll(grant.token, start, end, boot, queryStart, queryEnd, edges,
+            hasUsagePermission(), interactive, locked) ?: return false
+        // Explicitly diagnostic only: no timeline journal, upload, buffer or
+        // drain/ack consumer before a retention + durable replay contract exists.
+        val receipt = engine.sampleDeviceState(grant.token, end)
+        return !revision.invalidated && receipt != null
+    }
+
+    private fun queryUsageEventsNative(start: Long, end: Long, maxEdges: Int = Int.MAX_VALUE): List<UsageEdge>? {
         val manager = getSystemService(UsageStatsManager::class.java) ?: return null
         val events = manager.queryEvents(start, end) ?: return null
         val edges = mutableListOf<UsageEdge>()
@@ -177,6 +331,7 @@ class ForegroundService : Service() {
                 UsageEvents.Event.DEVICE_SHUTDOWN, UsageEvents.Event.DEVICE_STARTUP -> UsageKind.RESET
                 else -> continue
             }
+            if (edges.size >= maxEdges) return null
             edges.add(UsageEdge(event.timeStamp, kind, event.packageName, event.className))
         }
         return edges

@@ -2,10 +2,13 @@
 /// Calls Kotlin UsageStatsPlugin using an authenticated capture grant.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import '../../core/cognitive_engine/models.dart';
 import '../../core/account/account_session.dart';
+import '../../core/metrics/evidence_contract.dart';
 import '../../core/cognitive_engine/app_normalizer.dart';
 
 class UsageStatsCollector {
@@ -70,6 +73,25 @@ class UsageStatsCollector {
         deviceType: DeviceType.phone,
       );
     }).toList();
+  }
+
+  /// Read runtime health; malformed, missing or timed-out replies are unknown.
+  Future<Map<String, Object?>?> getPlatformCapabilities() async {
+    try {
+      final raw = await _channel
+          .invokeMethod<Object?>('getPlatformCapabilities')
+          .timeout(const Duration(seconds: 3));
+      final report = parsePlatformCapability(raw);
+      return report['platform'] == 'android' ? report : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on TimeoutException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Request usage stats permission — deep-links to system settings.
