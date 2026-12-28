@@ -28,6 +28,26 @@ fun main() {
     val gap = checkNotNull(poll(engine, 4000, emptyList(), queryStart = base + 3000))
     check(gap.invalidated && gap.replacesPrevious && engine.queryStartWallMs == null)
 
+    // A late edge in the already queried window replaces prior history;
+    // replay must match a fresh query even when the end does not advance.
+    val delayed = fresh()
+    checkNotNull(poll(delayed, 1000, listOf(resume)))
+    val correctedEdges = listOf(resume, edge(500, UsageKind.PAUSE))
+    val corrected = checkNotNull(delayed.poll("owner", sample(1010), sample(1011),
+        1, base, base + 1000, correctedEdges, true, true, false))
+    val freshCorrected = checkNotNull(fresh().poll("owner", sample(1010), sample(1011),
+        1, base, base + 1000, correctedEdges, true, true, false))
+    check(corrected.replacesPrevious && corrected.revision == 2L)
+    check(corrected.observations == freshCorrected.observations)
+    check(poll(delayed, 2000, emptyList(), owner = "stale", permission = false) == null)
+    check(delayed.queryStartWallMs == base)
+    val limited = AndroidDualSourceCaptureEngine("self", maxEdges = 1).apply {
+        beginEra("limited", "owner", sample(0), 1)
+    }
+    check(checkNotNull(poll(limited, 1000, correctedEdges)).invalidated)
+    check(checkNotNull(delayed.invalidate("owner", AndroidEraInvalidation.WALL_CLOCK_CHANGED)).invalidated)
+    check(delayed.queryStartWallMs == null)
+
     val blocked = fresh()
     val firstBlocked = checkNotNull(poll(blocked, 1000, listOf(edge(100, UsageKind.SCREEN_OFF)), interactive = false))
     check(firstBlocked.observations.all { it.evidenceQuality != ProvenanceQuality.MONOTONIC_BRACKETED })
