@@ -299,6 +299,13 @@ Map<String, dynamic> qualifyObservations({
       reasons.add(obs.reason ?? 'no-evidence');
       continue;
     }
+    // The remaining active/inactive intervals require affirmative evidence.
+    // Diagnostic reasons describe a gap, invalid state or missing evidence.
+    if (obs.reason != null) {
+      unknownObservationCount++;
+      reasons.add(obs.reason!);
+      continue;
+    }
     if (obs.clockId == null ||
         obs.monoStartMs == null ||
         obs.monoEndMs == null ||

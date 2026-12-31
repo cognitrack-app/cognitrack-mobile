@@ -27,6 +27,14 @@ object CaptureBoundary {
         return Grant(ownerKey, token, maxOf(sinceMs, System.currentTimeMillis())).also { active = it }
     }
 
+    /** Preserve outstanding rows following a service start failure. A real
+     * account change or permission revocation still ends the grant. */
+    @Synchronized fun suspendAfterStartFailure(grant: Grant): Boolean {
+        if (active !== grant) return false
+        grant.suspended = true
+        return true
+    }
+
     @Synchronized fun end(token: String?): Boolean {
         if (token == null || active?.token != token) return false
         active = null

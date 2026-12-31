@@ -54,14 +54,19 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
                     result.error("CAPTURE_DENIED", "Authenticated capture and permission required", null)
                     return
                 }
-                try {
+                val grant = try {
                     CaptureBoundary.begin(owner, token, call.argument<Long>("startedAtMs") ?: System.currentTimeMillis())
+                } catch (_: IllegalArgumentException) {
+                    result.error("CAPTURE_DENIED", "Invalid capture grant", null)
+                    return
+                }
+                captureToken = grant.token
+                try {
                     ForegroundService.start(context)
-                    captureToken = token
                     result.success(null)
-                } catch (e: Exception) {
-                    if (CaptureBoundary.end(token)) ForegroundService.stop(context)
-                    result.error("CAPTURE_START", e.message, null)
+                } catch (_: Exception) {
+                    if (CaptureBoundary.suspendAfterStartFailure(grant)) ForegroundService.stop(context)
+                    result.error("CAPTURE_START", "Foreground capture unavailable", null)
                 }
             }
             "endAccountCapture" -> {
