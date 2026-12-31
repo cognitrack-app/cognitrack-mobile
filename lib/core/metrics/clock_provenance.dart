@@ -140,6 +140,7 @@ class UncertaintyComponents {
   final int captureLatencyMs;
   final int roundingMs;
   final int samplingMs;
+  final int? peerClockMs;
   final int totalMs;
 
   const UncertaintyComponents({
@@ -149,6 +150,7 @@ class UncertaintyComponents {
     required this.captureLatencyMs,
     required this.roundingMs,
     required this.samplingMs,
+    this.peerClockMs,
     required this.totalMs,
   });
 
@@ -159,6 +161,7 @@ class UncertaintyComponents {
     'captureLatencyMs': captureLatencyMs,
     'roundingMs': roundingMs,
     'samplingMs': samplingMs,
+    if (peerClockMs != null) 'peerClockMs': peerClockMs!,
     'totalMs': totalMs,
   };
 }

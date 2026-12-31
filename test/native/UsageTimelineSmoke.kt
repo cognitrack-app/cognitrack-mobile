@@ -37,12 +37,33 @@ fun main() {
 
     val locked = UsageTimeline(0, self)
     val before = locked.advance(40000, listOf(edge(0, RESUME, appA),
-        edge(10000, SCREEN_OFF), edge(10500, LOCK), edge(12000, RESUME, appB)))
+        edge(10000, SCREEN_OFF), edge(10500, LOCK), edge(12000, RESUME, appB)), usableAtEnd = false)
     val after = locked.advance(380000, listOf(edge(350000, SCREEN_ON),
         edge(355000, RESUME, appA), edge(370000, UNLOCK), edge(371000, RESUME, appB)))
     check(before.duration(appA) == 10000L && before.duration(appB) == 0L)
     check(after.breaks() == listOf(360000L) && after.duration(appB) == 9000L)
     check(after.duration(appA) == 0L && (before + after).switches().isEmpty())
+
+    val missedWake = UsageTimeline(0, self)
+    missedWake.advance(30000, listOf(edge(0, SCREEN_OFF)), usableAtEnd = false)
+    val missing = missedWake.advance(60000, listOf(edge(45000, RESUME, appA)), usableAtEnd = true)
+    val recovery = missedWake.advance(330000, listOf(edge(90000, RESUME, appB)), usableAtEnd = true)
+    val later = missedWake.advance(360000, listOf(edge(340000, SCREEN_ON)), usableAtEnd = true)
+    check((missing + recovery + later).breaks().isEmpty()) { "Unverified lock became a break" }
+    check(missing.isEmpty() && recovery.duration(appB) == 240000L && recovery.switches().isEmpty())
+
+    // The OS can already be usable while the last two seconds of events
+    // are still outside the query. A delayed wake is valid only in that gap.
+    val delayedWake = UsageTimeline(0, self)
+    delayedWake.advance(310000, listOf(edge(0, SCREEN_OFF)), usableAtEnd = true, wakeEvidenceThroughMs = 312000)
+    val confirmed = delayedWake.advance(340000, listOf(edge(311000, SCREEN_ON), edge(312000, RESUME, appA)))
+    check(confirmed.breaks() == listOf(311000L)) { "Wake in query lag lost a genuine break" }
+    check(confirmed.duration(appA) == 28000L)
+
+    val staleWake = UsageTimeline(0, self)
+    staleWake.advance(310000, listOf(edge(0, SCREEN_OFF)), usableAtEnd = true, wakeEvidenceThroughMs = 312000)
+    val stale = staleWake.advance(340000, listOf(edge(312001, SCREEN_ON), edge(313000, RESUME, appA)))
+    check(stale.breaks().isEmpty() && stale.duration(appA) == 27000L)
 
     val boundaries = UsageTimeline(100, self)
     val filtered = boundaries.advance(10000, listOf(

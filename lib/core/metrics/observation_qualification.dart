@@ -5,6 +5,7 @@ library;
 
 import 'activity_timeline.dart';
 import 'clock_provenance.dart';
+import 'peer_clock.dart';
 
 const int _maxWindowMs = 26 * 3600000;
 const int _maxEpochMs = 253402300799999;
@@ -226,6 +227,7 @@ Map<String, dynamic> qualifyObservations({
   required Object? revision,
   required Object? observations,
   required VerifiedTimeAnchor? anchor,
+  PeerClockSession? peerClock,
   required Map<String, Object?> policy,
 }) {
   final dev = _exactObject(device, ['deviceId', 'deviceType']);
@@ -299,6 +301,13 @@ Map<String, dynamic> qualifyObservations({
       reasons.add(obs.reason ?? 'no-evidence');
       continue;
     }
+    // The remaining active/inactive intervals require affirmative evidence.
+    // Diagnostic reasons describe a gap, invalid state or missing evidence.
+    if (obs.reason != null) {
+      unknownObservationCount++;
+      reasons.add(obs.reason!);
+      continue;
+    }
     if (obs.clockId == null ||
         obs.monoStartMs == null ||
         obs.monoEndMs == null ||
@@ -314,32 +323,48 @@ Map<String, dynamic> qualifyObservations({
       reasons.add('no-verified-time-anchor');
       continue;
     }
-    if (obs.clockId != anchor.clockId) {
+    if (peerClock == null && obs.clockId != anchor.clockId) {
       unknownObservationCount++;
       unalignedEncountered = true;
       reasons.add('clock-era-mismatch');
       continue;
     }
-    if (obs.monoStartMs! < anchor.receivedMonoMs) {
+    if (peerClock == null && obs.monoStartMs! < anchor.receivedMonoMs) {
       unknownObservationCount++;
       unalignedEncountered = true;
       reasons.add('observation-predates-anchor');
       continue;
     }
 
-    final aligned = alignMonotonicInterval(
-      anchor,
-      anchor.clockId,
-      obs.monoStartMs!,
-      obs.monoEndMs!,
-      policy,
-      obs.captureLatencyMs,
-      obs.samplingUncertaintyMs,
-    );
+    final aligned = peerClock != null
+        ? peerClock.align(
+            deviceId: deviceId,
+            peerClockId: obs.clockId!,
+            start: obs.monoStartMs!,
+            end: obs.monoEndMs!,
+            anchor: anchor,
+            policy: policy,
+            captureMs: obs.captureLatencyMs,
+            samplingMs: obs.samplingUncertaintyMs,
+            roundingMs: obs.extraRoundingMs,
+          )
+        : alignMonotonicInterval(
+            anchor,
+            anchor.clockId,
+            obs.monoStartMs!,
+            obs.monoEndMs!,
+            policy,
+            obs.captureLatencyMs,
+            obs.samplingUncertaintyMs,
+          );
     if (aligned == null) {
       unknownObservationCount++;
       unalignedEncountered = true;
-      reasons.add('anchor-expired-or-out-of-range');
+      reasons.add(
+        peerClock != null
+            ? 'peer-clock-unaligned'
+            : 'anchor-expired-or-out-of-range',
+      );
       continue;
     }
 
@@ -372,6 +397,7 @@ Map<String, dynamic> qualifyObservations({
       captureLatencyMs: aligned.components.captureLatencyMs,
       roundingMs: aligned.components.roundingMs + obs.extraRoundingMs,
       samplingMs: aligned.components.samplingMs,
+      peerClockMs: aligned.components.peerClockMs,
       totalMs: totalUncertainty,
     );
     rawSpans.add(

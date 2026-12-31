@@ -20,6 +20,7 @@ class UsageTimeline(var cursor: Long, private val ownPackage: String) {
     private var screenOff = false
     private var keyguard = false
     private var blockedSince: Long? = null
+    private var wakeDeadline: Long? = null
 
     /** Discard uncertain intervals, including clock rollbacks, without replay. */
     fun skipTo(end: Long) {
@@ -27,11 +28,17 @@ class UsageTimeline(var cursor: Long, private val ownPackage: String) {
         foreground = null
         paused = null
         blockedSince = null
+        wakeDeadline = null
         screenOff = false
         keyguard = false
     }
 
-    fun advance(end: Long, edges: List<UsageEdge>, usableAtEnd: Boolean = true): List<Map<String, Any>> {
+    fun advance(
+        end: Long,
+        edges: List<UsageEdge>,
+        usableAtEnd: Boolean = true,
+        wakeEvidenceThroughMs: Long = end,
+    ): List<Map<String, Any>> {
         if (end < cursor) skipTo(cursor)
         if (end <= cursor) return emptyList()
         val rows = mutableListOf<Map<String, Any>>()
@@ -47,9 +54,18 @@ class UsageTimeline(var cursor: Long, private val ownPackage: String) {
             foreground = null
         }
 
+        // The live screen sample can be ahead of our exclusive query end.
+        // Wait for that slice of history once. A later wake cannot confirm
+        // the earlier block, so discard it before processing fresh events.
+        fun expireMissingWake(at: Long) {
+            val deadline = wakeDeadline ?: return
+            if (at > deadline) skipTo(deadline)
+        }
+
         for (edge in edges.sortedBy { it.at }) {
             val at = edge.at
             if (at < cursor || at >= end) continue
+            expireMissingWake(at)
             when (edge.kind) {
                 UsageKind.RESET -> skipTo(at)
                 UsageKind.LOCK, UsageKind.SCREEN_OFF -> {
@@ -64,6 +80,7 @@ class UsageTimeline(var cursor: Long, private val ownPackage: String) {
                     if (!keyguard && !screenOff && from != null) {
                         if (at - from >= 300_000L) emit("cognitrack_locked", "break", at, at - from)
                         blockedSince = null
+                        wakeDeadline = null
                     }
                 }
                 UsageKind.RESUME -> {
@@ -96,6 +113,10 @@ class UsageTimeline(var cursor: Long, private val ownPackage: String) {
                     paused = edge
                 }
             }
+        }
+        expireMissingWake(end)
+        if (usableAtEnd && blockedSince != null && wakeDeadline == null) {
+            wakeDeadline = maxOf(end, wakeEvidenceThroughMs)
         }
         // Advance the duration cursor even when the next query has no events.
         // If the device is now locked and no lock edge arrived, drop the tail.

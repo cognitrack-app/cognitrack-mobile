@@ -129,7 +129,7 @@ class ForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, buildNotification())
             }
         } catch (e: Exception) {
-            if (CaptureBoundary.isCurrent(grant)) grant.suspended = true
+            CaptureBoundary.suspendAfterStartFailure(grant)
             health = null
             polling?.cancel()
             stopSelf()
@@ -227,7 +227,7 @@ class ForegroundService : Service() {
                         } else {
                             val usable = getSystemService(PowerManager::class.java).isInteractive &&
                                 !getSystemService(KeyguardManager::class.java).isKeyguardLocked
-                            val rows = timeline.advance(end, edges, usable)
+                            val rows = timeline.advance(end, edges, usable, wakeEvidenceThroughMs = now)
                             ensureActive()
                             if (CaptureBoundary.isCurrent(grant) && !grant.suspended && polling === job) {
                                 OwnedUsageBuffer.append(applicationContext, grant, rows)
