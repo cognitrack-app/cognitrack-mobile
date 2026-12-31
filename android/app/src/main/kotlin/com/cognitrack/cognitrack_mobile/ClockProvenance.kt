@@ -22,6 +22,7 @@ enum class AndroidClockSource {
 
 enum class ProvenanceKind(val wireName: String) {
     FOREGROUND_ACTIVE("foreground-active"),
+    DEVICE_STATE_INTERACTIVE("device-state-interactive"),
     CONFIRMED_INACTIVE("confirmed-inactive"),
     UNAVAILABLE("unavailable"),
     UNKNOWN_GAP("unknown-gap"),
@@ -29,6 +30,7 @@ enum class ProvenanceKind(val wireName: String) {
 
 enum class ProvenanceQuality(val wireName: String) {
     MONOTONIC_MAPPED("monotonic-mapped"),
+    MONOTONIC_BRACKETED("monotonic-bracketed"),
     WALL_ONLY("wall-only"),
     NONE("none"),
 }
@@ -40,6 +42,10 @@ enum class AndroidEraInvalidation(val wireName: String) {
     CALIBRATION_INVALID("calibration-invalid"),
     ACCOUNT_CHANGED("account-changed"),
     PERMISSION_LOST("permission-lost"),
+    SERVICE_INTERRUPTED("service-interrupted"),
+    SERVICE_TIMEOUT("service-timeout"),
+    TIMEZONE_CHANGED("timezone-changed"),
+    WALL_CLOCK_CHANGED("wall-clock-changed"),
 }
 
 data class ActivityProvenanceObservation(

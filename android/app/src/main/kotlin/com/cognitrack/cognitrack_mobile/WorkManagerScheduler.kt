@@ -1,6 +1,8 @@
 package com.cognitrack.cognitrack_mobile
 
 import android.content.Context
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequest.Builder
 import androidx.work.WorkManager
@@ -9,26 +11,31 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 
 object WorkManagerScheduler {
-    private const val PERIODIC_SYNC_WORK_NAME = "cognitrack-periodic-sync"
-    private const val HOURLY_SYNC_WORK_NAME = "cognitrack-hourly-sync"
+    private const val PERIODIC_SYNC_WORK_NAME = "cognitrack-periodic-sync-connected"
+    private const val HOURLY_SYNC_WORK_NAME = "cognitrack-hourly-sync-connected"
     private const val PERIODIC_INTERVAL_MINUTES = 15
     private const val HOURLY_INTERVAL_HOURS = 1
 
     fun schedule(app: Context) {
         if (BuildConfig.IS_DEMO) return
         // WorkManager's AndroidX initializer owns process initialization.
-        // KEEP avoids resetting the schedule on Activity recreation.
+        // WorkManager 2.7 does not support UPDATE. Retire the unconstrained
+        // names and KEEP the replacement schedule on later app starts.
+        val manager = WorkManager.getInstance(app)
+        manager.cancelUniqueWork("cognitrack-periodic-sync")
+        manager.cancelUniqueWork("cognitrack-hourly-sync")
+        val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         // Periodic sync every 15 minutes
         val syncRequest = Builder(
             SyncWorker::class.java,
             PERIODIC_INTERVAL_MINUTES.toLong(), TimeUnit.MINUTES
         )
+            .setConstraints(network)
             .setInitialDelay(PERIODIC_INTERVAL_MINUTES.toLong(), TimeUnit.MINUTES)
             .addTag(PERIODIC_SYNC_WORK_NAME)
             .build()
 
-        WorkManager.getInstance(app)
-            .enqueueUniquePeriodicWork(
+        manager.enqueueUniquePeriodicWork(
                 PERIODIC_SYNC_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
                 syncRequest
@@ -39,12 +46,12 @@ object WorkManagerScheduler {
             HourlySyncWorker::class.java,
             HOURLY_INTERVAL_HOURS.toLong(), TimeUnit.HOURS
         )
+            .setConstraints(network)
             .setInitialDelay(HOURLY_INTERVAL_HOURS.toLong(), TimeUnit.HOURS)
             .addTag(HOURLY_SYNC_WORK_NAME)
             .build()
 
-        WorkManager.getInstance(app)
-            .enqueueUniquePeriodicWork(
+        manager.enqueueUniquePeriodicWork(
                 HOURLY_SYNC_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
                 hourlyRequest

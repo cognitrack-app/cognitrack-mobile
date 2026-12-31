@@ -59,6 +59,18 @@ const Set<String> _reasons = {
   'poll-evidence-unverified',
   'duplicate-query',
   'android-timing-unverified',
+  'screen-interactive',
+  'interactive-not-user-activity',
+  'live-state-blocked',
+  'live-state-mismatch',
+  'ambiguous-event-order',
+  'replay-window-exceeded',
+  'late-event-outside-overlap',
+  'boot-count-changed',
+  'timezone-changed',
+  'service-interrupted',
+  'service-timeout',
+  'wall-clock-changed',
 };
 
 const List<String> _obsKeys = [
@@ -78,6 +90,7 @@ const Set<String> _sources = {'macos', 'windows', 'android', 'ios'};
 const Set<String> _kinds = {
   'foreground-active',
   'confirmed-inactive',
+  'device-state-interactive',
   'unavailable',
   'unknown-gap',
 };
@@ -252,6 +265,17 @@ Map<String, dynamic> qualifyObservations({
     if (obs.source == 'ios') {
       unknownObservationCount++;
       reasons.add('ios-aggregate-only-unavailable');
+      continue;
+    }
+    if (obs.kind == 'device-state-interactive') {
+      unknownObservationCount++;
+      reasons.add('interactive-not-user-activity');
+      continue;
+    }
+    if (obs.source == 'android' && obs.evidenceQuality == 'monotonic-mapped') {
+      unknownObservationCount++;
+      unalignedEncountered = true;
+      reasons.add('android-timing-unverified');
       continue;
     }
     if (obs.kind == 'unknown-gap' || obs.kind == 'unavailable') {

@@ -8,6 +8,7 @@
 library;
 
 import '../../core/metrics/observation_qualification.dart';
+import '../../core/metrics/evidence_contract.dart';
 import 'screen_time_authorization.dart';
 
 enum IosIntervalTimelineStatus { unavailable }
@@ -96,5 +97,19 @@ class IosTimelineCapability {
     observations: [toUnavailableObservation()],
     anchor: null,
     policy: policy,
+  );
+
+  /// The probe's existing gate is authoritative; no positive claim is added.
+  Map<String, Object?> toCapabilityReport() => evaluateIosCapability(
+    osExportSupported: exportApiSupported,
+    authorizationStatus: switch (reason) {
+      'ios-screen-time-unsupported' => 'unsupported',
+      'ios-screen-time-denied' => 'denied',
+      'ios-screen-time-not-determined' => 'notDetermined',
+      'ios-screen-time-unknown' => 'unknown',
+      _ => hasDataAccessAuthorization ? 'approvedWithDataAccess' : 'approved',
+    },
+    euDataAccessEntitled: reason == 'ios-interval-ingestion-unverified',
+    hardwareVerified: false,
   );
 }

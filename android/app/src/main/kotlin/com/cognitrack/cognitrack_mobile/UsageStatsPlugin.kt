@@ -40,6 +40,7 @@ class UsageStatsPlugin : FlutterPlugin, MethodCallHandler {
         when (call.method) {
             "timeZoneId" -> result.success(TimeZone.getDefault().id)
             "hasPermission" -> result.success(context.hasUsagePermission())
+            "getPlatformCapabilities" -> result.success(ForegroundService.platformCapabilities(context, captureToken))
             "requestPermission" -> {
                 val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
                 intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
