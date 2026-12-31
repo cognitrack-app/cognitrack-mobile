@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:cognitrack_mobile/core/metrics/activity_timeline.dart';
+import 'package:cognitrack_mobile/core/metrics/confirmed_transitions.dart';
 import 'package:cognitrack_mobile/core/metrics/clock_provenance.dart';
 import 'package:cognitrack_mobile/core/metrics/observation_qualification.dart';
 import 'package:cognitrack_mobile/core/metrics/peer_clock.dart';
@@ -261,4 +263,140 @@ void main() {
     expect(a.exchange([12000, 50, 54, 12024]), isFalse);
     expect(a.session.request(), isNull);
   });
+  test(
+    'only a complete confirmed run can supply coherent handoff boundaries',
+    () {
+      final end = _Endpoint();
+      final data = fixture['integration'] as Map<String, dynamic>;
+      final device = data['device'] as Map<String, Object?>;
+      final window = data['window'];
+      final policy = data['policy'] as Map<String, Object?>;
+      final cases =
+          jsonDecode(
+                File(
+                  'test/fixtures/live-transitions-v1.json',
+                ).readAsStringSync(),
+              )
+              as Map;
+      final run = cases['confirmed'] as Map;
+      final phone = run['phone'] as List;
+      const desk = {'deviceId': 'device-A', 'deviceType': 'desktop'};
+      expect(end.exchange(times), isTrue);
+      end.mono = 2200;
+      Map<String, dynamic>? remote(
+        Object? edges, {
+        String clockId = 'phone',
+        String source = 'android',
+        int error = 1,
+        String? id,
+        bool peer = true,
+      }) => qualifyConfirmedRun(
+        device: {...device, if (id != null) 'deviceId': id},
+        window: window,
+        revision: 1,
+        era: end.era,
+        source: source,
+        clockId: clockId,
+        endpointErrorMs: error,
+        policy: policy,
+        peerClock: peer ? end.session : null,
+        read: (_, _, _) => edges,
+      );
+      Map<String, dynamic>? local() => qualifyConfirmedRun(
+        device: desk,
+        window: window,
+        revision: 1,
+        era: end.era,
+        source: 'macos',
+        clockId: 'desk',
+        endpointErrorMs: 1,
+        policy: policy,
+        read: (_, _, _) => run['desktop'],
+      );
+      expect(remote(phone), isNull);
+      expect(end.era.installAnchor(data['anchor'], policy).accepted, isTrue);
+      expect(local(), isNull);
+      final b = remote(phone)!;
+      final a = local()!;
+      expect([a['clockUncertaintyMs'], b['clockUncertaintyMs']], [14, 26]);
+      Map aggregate(Map other, [int gap = 200]) =>
+          aggregateActivityTimeline(
+                window,
+                [desk, device],
+                [a, other, other],
+                gap,
+              )['observed']
+              as Map;
+      expect(aggregate(b)['phoneDesktopHandoffCandidates'], 1);
+      expect(aggregate(b, 139)['handoffCandidates'], 0);
+      expect(aggregate({...b, 'version': 2})['handoffCandidates'], 0);
+      // The entire gap ± (14 + 26) ms must fit the 0..200 ms policy.
+      for (var gap = -110; gap <= 250; gap++) {
+        final edges = [
+          phone[0],
+          {...phone[1] as Map, 'monoMs': 5500 + gap},
+          phone[2],
+        ];
+        final result = aggregate(remote(edges)!);
+        final expected = gap >= 40 && gap <= 160 ? 1 : 0;
+        expect(result['handoffCandidates'], expected);
+        expect(result['phoneDesktopHandoffCandidates'], expected);
+        expect(result['phoneDesktopOverlapMs'], {
+          'lower': gap < -40 ? -gap - 40 : 0,
+          'upper': gap < 40 ? 40 - gap : 0,
+        });
+      }
+      const third = {'deviceId': 'third', 'deviceType': 'desktop'};
+      final devices = [desk, device, third];
+      expect(
+        aggregateActivityTimeline(window, devices, [a, b], 200)['observed'],
+        isNull,
+      );
+      final spans = (a['spans'] as List).cast<Map>();
+      final busy = {
+        ...a,
+        ...third,
+        'spans': [
+          {...spans[0], 'endMs': spans[1]['endMs']},
+        ],
+      };
+      expect(
+        (aggregateActivityTimeline(window, devices, [
+              a,
+              b,
+              busy,
+            ], 200)['observed']
+            as Map)['handoffCandidates'],
+        0,
+      );
+      for (final patch in run['badEdges'] as List) {
+        expect(
+          remote([
+            phone[0],
+            {...phone[1] as Map, ...patch as Map},
+            phone[2],
+          ]),
+          isNull,
+        );
+      }
+      for (final value in [
+        cases['android'],
+        (cases['android'] as Map)['events'],
+        b,
+        null,
+        phone.sublist(0, 2),
+        phone.sublist(1),
+      ]) {
+        expect(remote(value), isNull);
+      }
+      expect(remote(phone, clockId: 'other'), isNull);
+      expect(remote(phone, id: 'other'), isNull);
+      expect(remote(phone, source: 'ios'), isNull);
+      expect(remote(phone, error: 0), isNull);
+      expect(remote(phone, peer: false), isNull);
+      end.era.invalidateCalibration();
+      expect(remote(phone), isNull);
+      expect(local(), isNull);
+    },
+  );
 }

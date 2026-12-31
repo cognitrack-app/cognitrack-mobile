@@ -59,6 +59,20 @@ class ForegroundService : Service() {
                 running, running && health?.preview == true)
         }
 
+        fun readLiveTransitions(context: Context, token: String?): Map<String, Any>? {
+            val service = activeService ?: return null
+            val grant = CaptureBoundary.current(token) ?: return null
+            val window = service.transitions ?: return null
+            val health = service.health
+            if (BuildConfig.IS_DEMO || service.pollingGrant !== grant || service.polling?.isActive != true ||
+                !captureEnabled(context) || !context.hasUsagePermission() || health?.grant !== grant ||
+                SystemClock.elapsedRealtime() - health.atElapsedMs !in 0..service.healthTtlMs) {
+                window.clear()
+                return null
+            }
+            return window.read(grant)
+        }
+
         fun start(context: Context) {
             check(!BuildConfig.IS_DEMO && CaptureBoundary.current() != null)
             check(captureEnabled(context)) { "Foreground capture disabled; no deferred history collector" }
@@ -91,31 +105,69 @@ class ForegroundService : Service() {
     private val healthTtlMs get() = pollIntervalMs.coerceIn(5_000L, 60_000L) * 2 + 5_000
     // Received clock-change callbacks invalidate preview; absence is not proof of continuity.
     private val timeGeneration = java.util.concurrent.atomic.AtomicLong()
-    private val timeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            timeGeneration.incrementAndGet()
-        }
-    }
-    private var timeReceiverRegistered = false
+    private var receiver: BroadcastReceiver? = null
+    private var transitions: LiveTransitionWindow? = null
 
-    private fun registerTimeReceiver() {
-        if (timeReceiverRegistered) return
+    private fun retireReceiver() {
+        transitions?.clear()
+        transitions = null
+        receiver?.let { unregisterReceiver(it) }
+        receiver = null
+    }
+
+    /** One receiver per service run. An already queued delivery cannot write
+     * to a replacement window, even on a restart with the same account. */
+    private fun registerTransitions(grant: CaptureBoundary.Grant): LiveTransitionWindow? {
+        val window = LiveTransitionWindow(grant, SystemClock::elapsedRealtimeNanos)
+        val listener = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (transitions !== window) return
+                if (intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_TIMEZONE_CHANGED) {
+                    timeGeneration.incrementAndGet()
+                    window.clear()
+                    return
+                }
+                if (!CaptureBoundary.isCurrent(grant) || grant.suspended || polling?.isActive != true ||
+                    !context.hasUsagePermission() || !captureEnabled(context)) {
+                    window.clear()
+                    return
+                }
+                val signal = when (intent.action) {
+                    Intent.ACTION_SCREEN_ON -> LiveTransitionWindow.Signal.SCREEN_ON
+                    Intent.ACTION_SCREEN_OFF -> LiveTransitionWindow.Signal.SCREEN_OFF
+                    Intent.ACTION_USER_PRESENT -> LiveTransitionWindow.Signal.USER_PRESENT
+                    else -> return
+                }
+                window.record(signal)
+            }
+        }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(timeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(timeReceiver, filter)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(listener, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(listener, filter)
+            }
+        } catch (_: Exception) {
+            // Diagnostics must never prevent the existing usage poll from starting.
+            return null
         }
-        timeReceiverRegistered = true
+        receiver = listener
+        transitions = window
+        return window
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val grant = CaptureBoundary.current()
         if (BuildConfig.IS_DEMO || grant == null || grant.suspended || !captureEnabled(this) || !hasUsagePermission() || intent?.action == ACTION_STOP) {
+            retireReceiver()
             health = null
             polling?.cancel()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -130,6 +182,7 @@ class ForegroundService : Service() {
             }
         } catch (e: Exception) {
             CaptureBoundary.suspendAfterStartFailure(grant)
+            retireReceiver()
             health = null
             polling?.cancel()
             stopSelf()
@@ -138,6 +191,7 @@ class ForegroundService : Service() {
         }
         activeService = this
         if (pollingGrant !== grant || polling?.isActive != true) {
+            retireReceiver()
             health = null
             polling?.cancel()
             pollingGrant = grant
@@ -151,6 +205,7 @@ class ForegroundService : Service() {
 
     // A platform timeout retires runtime health and suspends the grant.
     override fun onTimeout(startId: Int, fgsType: Int) {
+        retireReceiver()
         health = null
         pollingGrant?.takeIf { CaptureBoundary.isCurrent(it) }?.suspended = true
         polling?.cancel()
@@ -161,10 +216,7 @@ class ForegroundService : Service() {
     override fun onDestroy() {
         health = null
         if (activeService === this) activeService = null
-        if (timeReceiverRegistered) {
-            unregisterReceiver(timeReceiver)
-            timeReceiverRegistered = false
-        }
+        retireReceiver()
         polling?.cancel()
         serviceScope.cancel()
         super.onDestroy()
@@ -184,8 +236,9 @@ class ForegroundService : Service() {
         val previewEnabled = applicationContext.getSharedPreferences("cognitrack_service_config", Context.MODE_PRIVATE)
             .getBoolean("fgs_provenance_preview_enabled", false)
         // Optional diagnostic computation only. Failure must not stop legacy capture.
-        val preview = if (previewEnabled) {
-            try { registerTimeReceiver(); AndroidDualSourceCaptureEngine(packageName) }
+        val window = registerTransitions(grant)
+        val preview = if (previewEnabled && window != null) {
+            try { AndroidDualSourceCaptureEngine(packageName) }
             catch (_: Exception) { null }
         } else null
         polling = serviceScope.launch(start = CoroutineStart.LAZY) {
@@ -211,10 +264,12 @@ class ForegroundService : Service() {
                     }
                     break
                 }
+                val pollGeneration = window?.generation
                 val now = System.currentTimeMillis()
                 val offset = now - SystemClock.elapsedRealtime()
                 // Give Android a short window to publish recent transitions.
                 val end = now - 2_000L
+                var switches = 0
                 var legacyHealthy = false
                 try {
                     if (abs(offset - previousOffset) > 2_000L || end < timeline.cursor - 2_000L) {
@@ -232,6 +287,7 @@ class ForegroundService : Service() {
                             if (CaptureBoundary.isCurrent(grant) && !grant.suspended && polling === job) {
                                 OwnedUsageBuffer.append(applicationContext, grant, rows)
                                 legacyHealthy = true
+                                if (window != null) switches = rows.count { it["eventType"] == "switch" }
                             }
                         }
                     }
@@ -246,6 +302,9 @@ class ForegroundService : Service() {
                 ensureActive()
                 if (!CaptureBoundary.isCurrent(grant) || grant.suspended || polling !== job) break
                 grant.nextQueryMs = timeline.cursor
+                if (window != null && pollGeneration != null) {
+                    window.finishPoll(pollGeneration, legacyHealthy, switches)
+                }
                 var previewHealthy = false
                 if (preview != null && CaptureBoundary.isCurrent(grant) && !grant.suspended) {
                     try {

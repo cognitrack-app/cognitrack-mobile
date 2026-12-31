@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../../core/cognitive_engine/models.dart';
 import '../../core/account/account_session.dart';
 import '../../core/metrics/evidence_contract.dart';
+import '../../core/metrics/live_transitions.dart';
 import '../../core/cognitive_engine/app_normalizer.dart';
 
 class UsageStatsCollector {
@@ -73,6 +74,31 @@ class UsageStatsCollector {
         deviceType: DeviceType.phone,
       );
     }).toList();
+  }
+
+  /// Non-destructive read. This preview never enters the scalar drain queue.
+  Future<Map<String, Object?>?> readLiveTransitions(
+    AccountSession session,
+  ) async {
+    if (!session.isCurrent) return null;
+    try {
+      final raw = await _channel
+          .invokeMethod<Object?>('readLiveTransitions', {
+            'token': session.token,
+          })
+          .timeout(const Duration(seconds: 3));
+      if (!session.isCurrent || raw == null) return null;
+      final page = parseLiveTransitions(raw);
+      return page['source'] == 'android' ? page : null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on TimeoutException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Read runtime health; malformed, missing or timed-out replies are unknown.
