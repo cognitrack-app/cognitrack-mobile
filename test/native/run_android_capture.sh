@@ -20,7 +20,7 @@ if [[ "${1:-}" == "--source" ]]; then
   cp="${stdlib[0]}:$json:$dest"
   java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -no-stdlib -no-reflect -jvm-target 17 -cp "$cp" -d "$dest" \
-    "$src"/{CaptureBoundary,UsageBatch,UsageTimeline,ExcludedPackages,ClockProvenance,AndroidDualSourceCaptureEngine,AndroidCapabilityReport}.kt
+    "$src"/{CaptureBoundary,UsageBatch,UsageTimeline,ExcludedPackages,ClockProvenance,AndroidDualSourceCaptureEngine,AndroidCapabilityReport,LiveTransitionWindow}.kt
 elif [[ ! -d "$classes" ]]; then
   echo 'Build liveDebug first or use --source.' >&2
   exit 1
@@ -29,6 +29,6 @@ javac -cp "$cp" -d "$dest" test/native/CaptureBoundarySmoke.java
 java -cp "$cp" CaptureBoundarySmoke
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -no-stdlib -no-reflect -Xfriend-paths="$classes" -cp "$cp" -d "$dest" test/native/*.kt
-for suite in UsageTimelineSmokeKt UsageBatchSmokeKt ClockProvenanceSmokeKt DualSourceCaptureSmokeKt; do
+for suite in UsageTimelineSmokeKt UsageBatchSmokeKt ClockProvenanceSmokeKt DualSourceCaptureSmokeKt LiveTransitionSmokeKt; do
   java -cp "$cp" "com.cognitrack.cognitrack_mobile.$suite"
 done

@@ -472,6 +472,7 @@ class ClockEraTracker {
 
   bool get active => _clockId != null;
   String? get currentClockId => _clockId;
+  int? get lastObservedMonoMs => _lastMonoMs;
   VerifiedTimeAnchor? get currentAnchor => _verifiedAnchor;
   ClockEraInvalidationReason? get invalidationReason => _invalidationReason;
 
