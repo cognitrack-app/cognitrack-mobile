@@ -188,9 +188,16 @@ class SQLiteStore {
     : _dbName = owner.databaseName,
       account = owner;
 
+  Future<void> retireReplay(String generation) async {
+    final owner = account;
+    if (owner == null) throw StateError('No account');
+    await ActivityReplay.retire(await _database, owner, generation);
+  }
+
   Future<ActivityReplay> openActivityReplay(
     ReplayConfig config, {
     bool initialize = false,
+    bool provision = false,
   }) async {
     final owner = account;
     if (owner == null) {
@@ -202,6 +209,7 @@ class SQLiteStore {
       owner,
       config,
       initialize: initialize,
+      provision: provision,
     );
   }
 
