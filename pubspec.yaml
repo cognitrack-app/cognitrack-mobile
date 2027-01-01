@@ -27,6 +27,7 @@ dependencies:
   cryptography: ^2.9.0
   connectivity_plus: ^6.1.4
   intl: ^0.20.2
+  timezone: ^0.10.1
   device_info_plus: ^10.1.2
   uuid: ^4.4.2
   flutter_secure_storage: ^9.2.2

@@ -456,4 +456,62 @@ void main() {
       );
     },
   );
+  test(
+    'local day joins UTC revisions, survives restart and widens after withdrawal',
+    () async {
+      final j = await open(0), a = await open(1), b = await open(2);
+      final yesterday = day - dayMs;
+      List<Map<String, Object>> rows(String id) => [
+        for (final d in [yesterday, day])
+          {
+            ...snapshot(start: d, device: id),
+            'version': 1,
+            'spans': [
+              {'startMs': d, 'endMs': d + dayMs, 'state': 'active'},
+            ],
+          },
+      ];
+      Future<Map> read(ActivityReplay r) async =>
+          (await r.calculateLocalDay(
+                '2026-12-23',
+                'Europe/Copenhagen',
+                100,
+              ))['integrity']
+              as Map;
+      await j.commit(1, rows(ids[0]));
+      final before = await read(j);
+      expect(
+        ((before['metrics'] as Map)['uniqueActiveTimeMs'] as Map)['value'],
+        isNull,
+      );
+      await a.commit(1, rows(ids[1]));
+      await b.commit(1, rows(ids[2]));
+      await a.flush(ids[0], (bytes) => j.receive(ids[1], bytes));
+      await b.flush(ids[0], (bytes) => j.receive(ids[2], bytes));
+      final r = await read(j), metrics = r['metrics'] as Map;
+      expect(r['jointCoverageMs'], {'lower': dayMs, 'upper': dayMs});
+      expect((metrics['deviceTimeMs'] as Map)['value'], {
+        'lower': 3 * dayMs,
+        'upper': 3 * dayMs,
+      });
+      expect(
+        (metrics['handoffCandidates'] as Map)['reason'],
+        'partition-boundary',
+      );
+      await stores.first.close();
+      final restored = await open(0, create: false);
+      expect(await read(restored), r);
+      await restored.commit(2, [
+        snapshot(revision: 2, duration: 0, start: yesterday),
+      ]);
+      final corrected = await read(restored);
+      expect(corrected['jointUnknownMs'], {'lower': 3600000, 'upper': 3600000});
+      expect(
+        ((corrected['metrics'] as Map)['deviceTimeMs'] as Map)['availability'],
+        'partial',
+      );
+      final utc = (await restored.calculate(day, 100))['integrity'] as Map;
+      expect((utc['jointUnknownMs'] as Map)['upper'], 0);
+    },
+  );
 }
