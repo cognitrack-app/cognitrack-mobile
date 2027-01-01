@@ -10,6 +10,8 @@ import 'replay_cipher.dart';
 
 export 'replay_cipher.dart' show ReplayDevice;
 
+const _manifestSchema =
+    'CREATE TABLE IF NOT EXISTS replay_manifest (generation TEXT PRIMARY KEY, body BLOB)';
 const _day = 86400000;
 const _age = 6 * _day; // today and six preceding UTC partitions
 typedef _Snapshot = Map<String, dynamic>;
@@ -129,6 +131,7 @@ class ActivityReplay {
     AccountSession owner,
     ReplayConfig config, {
     required bool initialize,
+    bool provision = false,
   }) async {
     owner.requireCurrent();
     final local = ReplayDevice(
@@ -159,6 +162,7 @@ class ActivityReplay {
       (txn, m) async => m.checkpoint,
       setup: true,
       initialize: initialize,
+      provision: provision,
     );
     return journal;
   }
@@ -182,14 +186,21 @@ class ActivityReplay {
   Future<Uint8List> _seal(_Manifest m) =>
       _cipher.seal(_local, m, 'manifest', _local, _local, _cipher.roster);
 
-  Future<void> _setup(Transaction txn, bool initialize) async {
-    await txn.execute(
-      'CREATE TABLE IF NOT EXISTS replay_manifest (generation TEXT PRIMARY KEY, body BLOB)',
-    );
+  Future<void> _setup(Transaction txn, bool initialize, bool provision) async {
+    await txn.execute(_manifestSchema);
     await txn.execute(
       'CREATE TABLE IF NOT EXISTS replay_days (device TEXT NOT NULL, day INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(device,day))',
     );
-    if (!initialize) return;
+    // A crash can leave an encrypted pending enrollment on either side of
+    // SQLite setup. Only provision a generation that has never been seen.
+    if (!initialize &&
+        (!provision ||
+            (await txn.rawQuery(
+              'SELECT 1 FROM replay_manifest WHERE generation=?',
+              [_local.generation],
+            )).isNotEmpty)) {
+      return;
+    }
     if ((await txn.rawQuery(
           'SELECT 1 FROM replay_manifest WHERE body IS NOT NULL LIMIT 1',
         )).isNotEmpty ||
@@ -206,11 +217,12 @@ class ActivityReplay {
     Future<T> Function(Transaction, _Manifest) action, {
     bool setup = false,
     bool initialize = false,
+    bool provision = false,
   }) async {
     _check();
     final result = await _db.transaction((txn) async {
       _check();
-      if (setup) await _setup(txn, initialize);
+      if (setup) await _setup(txn, initialize, provision);
       final rows = await txn.query(
         'replay_manifest',
         where: 'generation=?',
@@ -462,14 +474,30 @@ class ActivityReplay {
 
   /// Keep a retired generation fence after deleting the payloads.
   Future<void> erase() async {
-    _owner.requireCurrent();
-    await _db.transaction((txn) async {
+    _check();
+    await retire(_db, _owner, _local.generation);
+  }
+
+  static Future<void> retire(
+    Database db,
+    AccountSession owner,
+    String generation,
+  ) async {
+    owner.requireCurrent();
+    await db.transaction((txn) async {
+      owner.requireCurrent();
+      // Even if provisioning stopped before SQLite setup, fence this generation.
+      await txn.execute(_manifestSchema);
+      await txn.rawInsert(
+        'INSERT OR IGNORE INTO replay_manifest(generation) VALUES (?)',
+        [generation],
+      );
       final changed = await txn.rawUpdate(
         'UPDATE replay_manifest SET body=NULL WHERE generation=? AND body IS NOT NULL',
-        [_local.generation],
+        [generation],
       );
       if (changed == 1) await txn.delete('replay_days');
-      _owner.requireCurrent();
+      owner.requireCurrent();
     });
   }
 }
