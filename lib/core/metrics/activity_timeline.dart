@@ -5,6 +5,10 @@ library;
 
 import 'dart:math' as math;
 
+import 'local_day.dart';
+export 'local_day.dart';
+part 'measurement_integrity.dart';
+
 const _maxWindowMs = 26 * 3600000;
 const _maxEpochMs = 253402300799999;
 const _maxSafeInteger = 9007199254740991;
@@ -331,10 +335,13 @@ bool _coversInactive(_Snapshot source, int from, int to) {
       span.endMs - u > to;
 }
 
-Map<String, int> _handoffs(List<_Snapshot> sources, int maxGap) {
+typedef _Counts = ({int total, int crossClass, bool ambiguous});
+const _noCounts = (total: 0, crossClass: 0, ambiguous: false);
+
+_Counts _handoffs(List<_Snapshot> sources, int maxGap) {
   // Independent v2 brackets do not prove a shared transition boundary.
   if (sources.any((s) => s.version == 2)) {
-    return {'handoffCandidates': 0, 'phoneDesktopHandoffCandidates': 0};
+    return _noCounts;
   }
   final transitions = sources.expand(_observedTransitions).toList()
     ..sort((a, b) {
@@ -373,15 +380,22 @@ Map<String, int> _handoffs(List<_Snapshot> sources, int maxGap) {
     total++;
     if (a.source.device.type != b.source.device.type) phoneDesktop++;
   }
-  return {
-    'handoffCandidates': total,
-    'phoneDesktopHandoffCandidates': phoneDesktop,
-  };
+  final ambiguous = transitions.asMap().entries.any(
+    (e) =>
+        e.key + 2 < transitions.length &&
+        transitions[e.key + 2].at == e.value.at,
+  );
+  return (total: total, crossClass: phoneDesktop, ambiguous: ambiguous);
 }
 
-/// Joint bounds describe supplied observations only. An absent, empty, or
-/// unaligned expected installation makes the joint result unavailable.
-Map<String, dynamic> aggregateActivityTimeline(
+typedef _Prepared = ({
+  _Window window,
+  List<_Device> devices,
+  Map<String, _Snapshot> latest,
+  int gap,
+});
+
+_Prepared _prepare(
   Object? windowInput,
   Object? devicesInput,
   Object? snapshotsInput,
@@ -422,6 +436,16 @@ Map<String, dynamic> aggregateActivityTimeline(
     final prior = latest[s.device.id];
     latest[s.device.id] = prior == null ? s : _chooseLatest(prior, s);
   }
+  return (
+    window: window,
+    devices: devices,
+    latest: latest,
+    gap: (gapInput as num).toInt(),
+  );
+}
+
+Map<String, dynamic> _observedTimeline(_Prepared input, _Counts counts) {
+  final (:window, :devices, :latest, gap: _) = input;
   final sources = <_Snapshot>[];
   final coverage = devices.map((d) {
     final s = latest[d.id];
@@ -505,7 +529,8 @@ Map<String, dynamic> aggregateActivityTimeline(
       'phoneDesktopOverlapMs': hasPhone && hasDesktop
           ? bounds('overlap')
           : null,
-      ..._handoffs(sources, (gapInput as num).toInt()),
+      'handoffCandidates': counts.total,
+      'phoneDesktopHandoffCandidates': counts.crossClass,
     },
   };
 }
@@ -548,4 +573,117 @@ Map<String, int>? alignMonotonicTimestamp(
           _integer(uncertainty, 0, _maxWindowMs)
       ? {'epochMs': epochMs, 'uncertaintyMs': uncertainty}
       : null;
+}
+
+/// Only count transitions whose neighboring evidence survives clipping.
+_Counts _transitionsFor(_Prepared input, _Window slice) {
+  final sources = <_Snapshot>[];
+  for (final device in input.devices) {
+    final s = input.latest[device.id];
+    if (s == null ||
+        s.version != 1 ||
+        s.uncertainty == null ||
+        s.spans.isEmpty) {
+      return _noCounts;
+    }
+    final spans = slice.same(input.window)
+        ? s.spans
+        : [
+            for (final x in s.spans)
+              if (x.endMs > slice.startMs && x.startMs < slice.endMs)
+                _Span(
+                  math.max(slice.startMs, x.startMs),
+                  math.min(slice.endMs, x.endMs),
+                  x.state,
+                ),
+          ];
+    sources.add(
+      _Snapshot(
+        s.version,
+        s.device,
+        s.window,
+        s.revision,
+        s.uncertainty,
+        spans,
+      ),
+    );
+  }
+  return _handoffs(sources, input.gap);
+}
+
+/// Compatibility API for observation-only bounds.
+Map<String, dynamic> aggregateActivityTimeline(
+  Object? window,
+  Object? devices,
+  Object? snapshots,
+  Object? gap,
+) {
+  final input = _prepare(window, devices, snapshots, gap);
+  return _observedTimeline(input, _transitionsFor(input, input.window));
+}
+
+/// Use integrity.metrics to report activity for the entire requested window.
+Map<String, dynamic> measureActivityTimeline(
+  Object? window,
+  Object? devices,
+  Object? snapshots,
+  Object? gap,
+) {
+  final input = _prepare(window, devices, snapshots, gap);
+  final counts = _transitionsFor(input, input.window);
+  return {
+    ..._observedTimeline(input, counts),
+    'integrity': _explain(input.window, input.devices, [
+      (window: input.window, latest: input.latest, counts: counts),
+    ], input.gap),
+  };
+}
+
+/// Project within each authenticated UTC partition before combining a civil day.
+Map<String, dynamic> measureLocalDay(
+  String date,
+  String timeZone,
+  Object? devices,
+  Object? snapshots,
+  Object? gap,
+) {
+  final window = _parseWindow(localDayWindow(date, timeZone));
+  final policy = _prepare(window.toJson(), devices, [], gap);
+  const day = 86400000;
+  final groups = <int, List<Object?>>{
+    for (int t = window.startMs ~/ day * day; t < window.endMs; t += day) t: [],
+  };
+  if (snapshots is! List || snapshots.length > _maxSnapshots * groups.length) {
+    return _invalid('day inputs');
+  }
+  for (final row in snapshots) {
+    final rawWindow = row is Map ? row['window'] : null;
+    final group = rawWindow is Map ? groups[rawWindow['startMs']] : null;
+    if (group == null) return _invalid('unexpected UTC partition');
+    group.add(row);
+  }
+  final parts = <_Part>[];
+  for (final entry in groups.entries) {
+    final start = entry.key, end = start + day;
+    final input = _prepare(
+      {'startMs': start, 'endMs': end},
+      devices,
+      entry.value,
+      gap,
+    );
+    final slice = _Window(
+      math.max(window.startMs, start),
+      math.min(window.endMs, end),
+    );
+    parts.add((
+      window: slice,
+      latest: input.latest,
+      counts: _transitionsFor(input, slice),
+    ));
+  }
+  return {
+    'date': date,
+    'timeZone': timeZone,
+    'integrity': _explain(window, policy.devices, parts, policy.gap),
+  };
 }

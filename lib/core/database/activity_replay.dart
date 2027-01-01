@@ -370,13 +370,38 @@ class ActivityReplay {
           for (final e in m.entries)
             if (e.day == day) await _load(txn, e),
         ];
-        return aggregateActivityTimeline(
+        return measureActivityTimeline(
           _window(day),
           [for (final d in _devices) d.device],
           snapshots,
           maxGapMs,
         );
       });
+
+  /// Read all intersecting revisions under a single SQLite snapshot.
+  Future<Map<String, dynamic>> calculateLocalDay(
+    String date,
+    String timeZone,
+    int maxGapMs,
+  ) async {
+    _check();
+    final window = localDayWindow(date, timeZone);
+    final rows = await _transaction(
+      (txn, m) async => [
+        for (final e in m.entries)
+          if (e.day < window['endMs']! && e.day + _day > window['startMs']!)
+            await _load(txn, e),
+      ],
+    );
+    _check();
+    return measureLocalDay(
+      date,
+      timeZone,
+      [for (final d in _devices) d.device],
+      rows,
+      maxGapMs,
+    );
+  }
 
   Future<List<PendingDay>> pending(String peerId) {
     _peer(peerId);
