@@ -11,6 +11,7 @@ import 'package:path/path.dart';
 import '../cognitive_engine/models.dart';
 import '../cognitive_engine/constants.dart';
 import 'activity_snapshot_journal.dart';
+import 'activity_replay.dart';
 
 // ─── Row types ───────────────────────────────────────────────────────────────
 
@@ -186,6 +187,23 @@ class SQLiteStore {
   SQLiteStore.forAccount(AccountSession owner)
     : _dbName = owner.databaseName,
       account = owner;
+
+  Future<ActivityReplay> openActivityReplay(
+    ReplayConfig config, {
+    bool initialize = false,
+  }) async {
+    final owner = account;
+    if (owner == null) {
+      throw StateError('Replay requires an authenticated account');
+    }
+    owner.requireCurrent();
+    return ActivityReplay.open(
+      await _database,
+      owner,
+      config,
+      initialize: initialize,
+    );
+  }
 
   ActivitySnapshotJournal get activityTimeline {
     final owner = account;
